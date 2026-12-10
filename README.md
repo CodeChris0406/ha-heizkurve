@@ -42,6 +42,18 @@ Hebt den Komfort-Sollwert der Wärmepumpe in 1-K-Stufen an, solange Solarstrom �
 - Status: `sensor.heizkurve_pv_anhebung` (`an`/`aus`/`pausiert`, Attribut `grund`). Angehobene Stunden werden
   (samt 3 h Nachlauf) nicht für die Heizkurven-Bewertung verwendet.
 
+## Raum-Nachregelung (optional, `raum_steuerung: true`)
+
+Hebt den Komfort-Sollwert an, wenn die Räume in der Heizzeit zu kühl sind – zusätzlich zur Heizkurve.
+
+- Messwert: Mittel aller Räume aus `raeume` außer denen mit `fuehrend: false`.
+- **Hoch nur langsam:** Liegt das Mittel 30 min lang bei `raum_ziel` − `raum_abstand` oder darunter, +1 K;
+  frühestens 60 min später die nächste Stufe, höchstens `raum_max_anhebung` K.
+- **Zurück sofort:** sobald `raum_ziel` erreicht ist oder der Absenkbetrieb beginnt.
+- Zusammen mit dem PV-Teil gilt die höhere Anhebung. Gleicher Pause-Schalter (`pv_schalter`) und Status-Sensor
+  (`sensor.heizkurve_pv_anhebung`, Attribut `raum_stufe_k`).
+- Hebt die Nachregelung im Schnitt 2 h pro Tag oder mehr an, empfiehlt die Auswertung eine höhere Heizkurve.
+
 ## Installation
 
 Voraussetzung: Home Assistant OS oder Supervised.
@@ -71,6 +83,7 @@ Wird ein Sensor `aussen` leer gelassen, listet das Protokoll beim Start alle pas
 | `raeume` | `name`, `entity` (climate oder Temperatursensor), optional `soll`, `fuehrend: false` |
 | `anlage_geaendert` | Zeitpunkt der letzten Änderung an Ventilen/Pumpe, z. B. `2026-10-22 18:30` – Bewertung beginnt danach neu |
 | `pv_…` | PV-Regler, siehe oben; `pv_schalter` = optionaler Pause-Schalter |
+| `raum_…` | Raum-Nachregelung, siehe oben |
 
 ### Sensoren
 

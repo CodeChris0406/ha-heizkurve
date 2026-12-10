@@ -1,5 +1,5 @@
 name: Heizkurven-Analyse
-version: "0.9.3"
+version: "0.10.0"
 slug: heizkurve
 description: Wertet Wärmepumpe und Raumthermostate aus und schlägt Änderungen an der Heizkurve vor
 arch:
@@ -45,6 +45,10 @@ options:
   pv_entladung_w: 100
   pv_schalter: ""
   anlage_geaendert: ""
+  raum_steuerung: false
+  raum_ziel: 21.0
+  raum_abstand: 0.3
+  raum_max_anhebung: 2
   sensoren:
     aussen: ""
     vorlauf: ""
@@ -93,6 +97,10 @@ schema:
   pv_entladung_w: int
   pv_schalter: str
   anlage_geaendert: str
+  raum_steuerung: bool?
+  raum_ziel: float?
+  raum_abstand: float?
+  raum_max_anhebung: int(1,4)?
   sensoren:
     aussen: str
     vorlauf: str

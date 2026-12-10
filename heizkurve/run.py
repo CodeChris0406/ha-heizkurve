@@ -61,6 +61,30 @@ def build_config(o):
     return cfg
 
 
+def raum_hinweis(o, cfg, B):
+    """Greift die Raum-Nachregelung oft ein, ist die Heizkurve zu niedrig → Hinweis im Bericht."""
+    if not o.get("raum_steuerung"):
+        return
+    try:
+        log = json.loads(Path("/data/pv_regler.json").read_text()).get("raum_log", {})
+    except (OSError, ValueError):
+        return
+    heute = pd.Timestamp.now(tz=cfg["homeassistant"]["zeitzone"]).date()
+    tage = [str(heute - pd.Timedelta(days=i)) for i in range(1, 8)]
+    h = sum(log.get(t, 0) for t in tage) / 60 / 7
+    B.meta["raum_anhebung_h_tag"] = round(h, 1)
+    if h >= 2:
+        fp, ep = o["fusspunkt"], o["endpunkt"]
+        neu = f" ({fp:g} → {fp + 1:g} / {ep:g} → {ep + 1:g} °C)" if fp > 0 and ep > 0 else ""
+        B.add("aktion", f"Heizkurve: Nachregelung hebt Ø {h:.1f} h/Tag an",
+              f"In den letzten 7 Tagen mussten die Räume im Schnitt {h:.1f} Stunden pro Tag über den "
+              f"Bosch-Sollwert nachgeheizt werden. Die Kurve ist dafür zu niedrig: Fußpunkt und Endpunkt "
+              f"um 1 K anheben{neu}. Das ist effizienter als ständiges Nachregeln.")
+    elif h > 0:
+        B.add("info", f"Raum-Nachregelung: Ø {h:.1f} h/Tag",
+              "Die Nachregelung greift nur selten ein – die Heizkurve passt.")
+
+
 def auswertung(o, cfg):
     raw = hk.load_store()
     tage = 10
@@ -80,6 +104,7 @@ def auswertung(o, cfg):
     end = dt.datetime.now(dt.timezone.utc)
     start = max(end - dt.timedelta(days=o["auswerten_tage"]), raw["ts"].min().to_pydatetime())
     B, _ = hk.analyse(raw, cfg, pd.Timestamp(start), pd.Timestamp(end))
+    raum_hinweis(o, cfg, B)
     hk.write_report(B, cfg, BERICHT)
     hk.print_summary(B)
     hk.publish_sensors(cfg, B)
@@ -212,6 +237,11 @@ def main():
         print(f"PV-Regler aktiv: Akku ≥ {o['pv_akku_min']} % und Überschuss ≥ {o['pv_ueberschuss_w']} W → "
               f"Sollwert {o['pv_basis']:g} °C + {o['pv_min_anhebung']}…{o['pv_max_anhebung']} K "
               f"(nächste Stufe ab {o['pv_schritt_w']} W Überschuss, eine Stufe zurück bei Netzbezug > {o['pv_bezug_w']} W)")
+    if o.get("raum_steuerung"):
+        print(f"Raum-Nachregelung aktiv: Räume Ø ≤ {o.get('raum_ziel', 21) - o.get('raum_abstand', 0.3):g} °C "
+              f"seit 30 min → +1 K (alle 60 min, max. +{o.get('raum_max_anhebung', 2)} K), "
+              f"zurück sobald {o.get('raum_ziel', 21):g} °C erreicht")
+    if o["pv_steuerung"] or o.get("raum_steuerung"):
         threading.Thread(target=pv_schleife, args=(o, cfg), daemon=True).start()
     if not cfg["sensoren"]["aussen"]:
         print("Noch keine Sensoren konfiguriert – suche passende Entitäten:")
