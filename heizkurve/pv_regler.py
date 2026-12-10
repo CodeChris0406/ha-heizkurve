@@ -165,12 +165,20 @@ class PVRegler:
         self.letzter_schritt = jetzt
 
     # ---- Regelung
-    def _raum_regeln(self, jetzt, phase, basis, raum_t, werte):
+    def _raum_regeln(self, jetzt, phase, basis, raum_t, werte, aussen=math.nan):
         """Raum-Nachregelung. Gibt True zurück, wenn sie den Sollwert geändert hat."""
         o = self.o
         if not o.get("raum_steuerung"):
             if self.raum_stufe:
                 self._raum_setzen(0, jetzt, "Raum-Nachregelung ausgeschaltet", werte)
+                return True
+            return False
+        grenze = float(self.cfg["anlage"].get("heizgrenze", 15.0))
+        if not pd.isna(aussen) and aussen >= grenze:
+            # außerhalb der Heizsaison (über der Heizgrenze) nicht eingreifen
+            self.kalt_seit = None
+            if self.raum_stufe:
+                self._raum_setzen(0, jetzt, f"außen {aussen:.0f} °C ≥ Heizgrenze {grenze:g} °C", werte)
                 return True
             return False
         ziel = float(o.get("raum_ziel", 21.0))
@@ -256,7 +264,7 @@ class PVRegler:
             return
 
         # Raum-Nachregelung zuerst: zurück, sobald das Ziel erreicht ist, hoch nur langsam
-        if self._raum_regeln(jetzt, phase, basis, raum_t, werte):
+        if self._raum_regeln(jetzt, phase, basis, raum_t, werte, aussen):
             return
 
         if not pv_an:

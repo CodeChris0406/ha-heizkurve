@@ -50,6 +50,7 @@ Hebt den Komfort-Sollwert an, wenn die Räume in der Heizzeit zu kühl sind – 
 - **Hoch nur langsam:** Liegt das Mittel 30 min lang bei `raum_ziel` − `raum_abstand` oder darunter, +1 K;
   frühestens 60 min später die nächste Stufe, höchstens `raum_max_anhebung` K.
 - **Zurück sofort:** sobald `raum_ziel` erreicht ist oder der Absenkbetrieb beginnt.
+- Nur unterhalb der Heizgrenze (`heizgrenze`, Standard 15 °C außen), also nicht im Sommer.
 - Zusammen mit dem PV-Teil gilt die höhere Anhebung. Gleicher Pause-Schalter (`pv_schalter`) und Status-Sensor
   (`sensor.heizkurve_pv_anhebung`, Attribut `raum_stufe_k`).
 - Hebt die Nachregelung im Schnitt 2 h pro Tag oder mehr an, empfiehlt die Auswertung eine höhere Heizkurve.
