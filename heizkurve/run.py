@@ -239,8 +239,9 @@ def main():
               f"(nächste Stufe ab {o['pv_schritt_w']} W Überschuss, eine Stufe zurück bei Netzbezug > {o['pv_bezug_w']} W)")
     if o.get("raum_steuerung"):
         print(f"Raum-Nachregelung aktiv: Räume Ø ≤ {o.get('raum_ziel', 21) - o.get('raum_abstand', 0.3):g} °C "
-              f"seit 30 min → +1 K (alle 60 min, max. +{o.get('raum_max_anhebung', 2)} K), "
-              f"zurück sobald {o.get('raum_ziel', 21):g} °C erreicht")
+              f"seit {o.get('raum_intervall_min', 60)} min → +1 K (höchstens ein Schritt je "
+              f"{o.get('raum_intervall_min', 60)} min, max. +{o.get('raum_max_anhebung', 2)} K), "
+              f"zurück wenn {o.get('raum_ziel', 21):g} °C erreicht")
     if o["pv_steuerung"] or o.get("raum_steuerung"):
         threading.Thread(target=pv_schleife, args=(o, cfg), daemon=True).start()
     if not cfg["sensoren"]["aussen"]:

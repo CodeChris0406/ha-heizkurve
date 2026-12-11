@@ -36,8 +36,7 @@ class PVRegler:
     PAUSE_MIN = 30      # nach dem Zurücksetzen frühestens wieder anheben
     SOC_AUS = 85        # Akku darunter → sofort zurück auf den Normalwert
     CLOUD_MIN = 3       # nach einem Befehl so lange warten, bis die Bosch-Cloud den Wert meldet
-    RAUM_KALT_MIN = 30  # so lange müssen die Räume zu kalt sein, bevor angehoben wird
-    RAUM_SCHRITT_MIN = 60  # Mindestabstand zwischen zwei Raum-Anhebungen (Heizkörper sind träge)
+    RAUM_INTERVALL_MIN = 60  # Standard: höchstens ein Raum-Regelschritt pro Stunde (Heizkörper sind träge)
 
     def __init__(self, o, cfg, session=None, jetzt=None):
         self.o, self.cfg = o, cfg
@@ -192,18 +191,19 @@ class PVRegler:
             return False
         if pd.isna(raum_t):
             return False
+        intervall = float(o.get("raum_intervall_min", self.RAUM_INTERVALL_MIN))
+        seit_raum = self._seit(self.raum_geaendert, jetzt) if self.raum_geaendert is not None else float("inf")
         if raum_t >= ziel - 0.05:
-            # Ziel erreicht → sofort zurück
+            # Ziel erreicht → zurück auf den Normalwert, aber höchstens ein Schritt pro Intervall
             self.kalt_seit = None
-            if self.raum_stufe:
+            if self.raum_stufe and seit_raum >= intervall:
                 self._raum_setzen(0, jetzt, f"Räume Ø {raum_t:.1f} °C – Ziel {ziel:g} °C erreicht", werte)
                 return True
             return False
         zu_kalt = raum_t <= ziel - abstand + 0.01
         self.kalt_seit = (self.kalt_seit or jetzt) if zu_kalt else None
-        seit_raum = self._seit(self.raum_geaendert, jetzt) if self.raum_geaendert is not None else float("inf")
-        if (zu_kalt and self.raum_stufe < r_max and self._seit(self.kalt_seit, jetzt) >= self.RAUM_KALT_MIN
-                and seit_raum >= self.RAUM_SCHRITT_MIN):
+        if (zu_kalt and self.raum_stufe < r_max and self._seit(self.kalt_seit, jetzt) >= intervall
+                and seit_raum >= intervall):
             self._raum_setzen(self.raum_stufe + 1, jetzt,
                               f"Räume Ø {raum_t:.1f} °C, Ziel {ziel:g} °C", werte)
             return True
