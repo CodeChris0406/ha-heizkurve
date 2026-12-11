@@ -47,11 +47,10 @@ Hebt den Komfort-Sollwert der Wärmepumpe in 1-K-Stufen an, solange Solarstrom �
 Hebt den Komfort-Sollwert an, wenn die Räume in der Heizzeit zu kühl sind – zusätzlich zur Heizkurve.
 
 - Messwert: Mittel aller Räume aus `raeume` außer denen mit `fuehrend: false`.
-- **Ein Schritt pro Intervall** (`raum_intervall_min`, Standard 60 min), in beide Richtungen – die Heizkörper sind träge.
-- **Hoch:** Liegt das Mittel ein Intervall lang bei `raum_ziel` − `raum_abstand` oder darunter, +1 K,
-  höchstens `raum_max_anhebung` K.
-- **Zurück:** auf den Normalwert, sobald `raum_ziel` erreicht ist (frühestens ein Intervall nach dem letzten Schritt);
-  sofort bei Absenkbetrieb, Pause oder außen über der Heizgrenze.
+- **Hoch nur langsam:** Liegt das Mittel ein Intervall (`raum_intervall_min`, Standard 60 min) lang bei
+  `raum_ziel` − `raum_abstand` oder darunter, +1 K; höchstens eine Stufe je Intervall, bis `raum_max_anhebung` K.
+- **Zurück sofort:** sobald `raum_ziel` erreicht ist, der Absenkbetrieb beginnt, pausiert wird oder es außen
+  über der Heizgrenze ist.
 - Nur unterhalb der Heizgrenze (`heizgrenze`, Standard 15 °C außen), also nicht im Sommer.
 - Zusammen mit dem PV-Teil gilt die höhere Anhebung. Gleicher Pause-Schalter (`pv_schalter`) und Status-Sensor
   (`sensor.heizkurve_pv_anhebung`, Attribut `raum_stufe_k`).

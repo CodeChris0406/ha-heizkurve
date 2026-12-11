@@ -194,9 +194,9 @@ class PVRegler:
         intervall = float(o.get("raum_intervall_min", self.RAUM_INTERVALL_MIN))
         seit_raum = self._seit(self.raum_geaendert, jetzt) if self.raum_geaendert is not None else float("inf")
         if raum_t >= ziel - 0.05:
-            # Ziel erreicht → zurück auf den Normalwert, aber höchstens ein Schritt pro Intervall
+            # Ziel erreicht → sofort zurück auf den Normalwert
             self.kalt_seit = None
-            if self.raum_stufe and seit_raum >= intervall:
+            if self.raum_stufe:
                 self._raum_setzen(0, jetzt, f"Räume Ø {raum_t:.1f} °C – Ziel {ziel:g} °C erreicht", werte)
                 return True
             return False
