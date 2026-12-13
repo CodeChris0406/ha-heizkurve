@@ -49,6 +49,7 @@ Hebt den Komfort-Sollwert an, wenn die Räume in der Heizzeit zu kühl sind – 
 - Messwert: Mittel aller Räume aus `raeume` außer denen mit `fuehrend: false`.
 - **Hoch nur langsam:** Liegt das Mittel ein Intervall (`raum_intervall_min`, Standard 60 min) lang bei
   `raum_ziel` − `raum_abstand` oder darunter, +1 K; höchstens eine Stufe je Intervall, bis `raum_max_anhebung` K.
+- **Erst ab `raum_ab_uhr`** (Standard 10 Uhr): Morgens nach der Absenkung sind die Räume ohnehin noch kühl.
 - **Zurück sofort:** sobald `raum_ziel` erreicht ist, der Absenkbetrieb beginnt, pausiert wird oder es außen
   über der Heizgrenze ist.
 - Nur unterhalb der Heizgrenze (`heizgrenze`, Standard 15 °C außen), also nicht im Sommer.

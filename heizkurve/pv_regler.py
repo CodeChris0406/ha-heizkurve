@@ -202,6 +202,11 @@ class PVRegler:
             return False
         zu_kalt = raum_t <= ziel - abstand + 0.01
         self.kalt_seit = (self.kalt_seit or jetzt) if zu_kalt else None
+        # morgens nach der Absenkung sind die Räume ohnehin noch kühl → erst ab raum_ab_uhr anheben
+        lokal = jetzt.tz_convert(self.cfg["homeassistant"]["zeitzone"])
+        ab = float(o.get("raum_ab_uhr", 10))
+        if lokal.hour + lokal.minute / 60 < ab:
+            return False
         if (zu_kalt and self.raum_stufe < r_max and self._seit(self.kalt_seit, jetzt) >= intervall
                 and seit_raum >= intervall):
             self._raum_setzen(self.raum_stufe + 1, jetzt,
