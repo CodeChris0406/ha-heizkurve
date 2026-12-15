@@ -1,7 +1,11 @@
-"""Sollwert-Regler: hebt den Komfort-Sollwert der Wärmepumpe an
-- bei PV-Überschuss (PV-Teil) und
-- wenn die Räume in der Heizzeit unter ihrem Ziel liegen (Raum-Nachregelung).
-Es gilt die höhere der beiden Anhebungen.
+"""Sollwert-Regler für den Komfort-Sollwert der Wärmepumpe.
+
+- Raum-Regelung (optional, `raum_steuerung`): Tag/Nacht-Profil. Nachts fester Absenkwert, morgens
+  sanftes Aufheizen in 0,5-K-Schritten, tagsüber Nachregeln auf die Raumtemperatur mit Trendprüfung.
+  Voraussetzung: Das Zeitprogramm der Wärmepumpe steht durchgehend auf „Heizen“.
+- PV-Teil (optional, `pv_steuerung`): hebt bei Überschuss zusätzlich in 1-K-Stufen an.
+
+Sollwert = Raum-Sollwert (bzw. pv_basis ohne Raum-Regelung) + PV-Stufe, begrenzt auf raum_min…raum_max.
 """
 import json
 import math
@@ -16,47 +20,64 @@ STATUS_SENSOR = "sensor.heizkurve_pv_anhebung"
 
 
 class PVRegler:
-    """Hebt den Komfort-Sollwert in 1-K-Stufen an.
-
-    PV-Teil: solange Überschuss anliegt; zurück bei Netzbezug oder Akku-Entladung (bei großem
-    Defizit mehrere Stufen auf einmal).
-    Raum-Teil: liegt das Mittel der Räume in der Heizzeit unter Ziel − Abstand, langsam +1 K
-    (bis raum_max_anhebung); sobald das Ziel erreicht ist, sofort zurück.
-
-    Der Regler hat das letzte Wort: Weicht der Sollwert von seiner Stufe ab (z. B. weil er in
-    der App geändert wurde), setzt er ihn zurück.
-    """
+    """Der Regler hat das letzte Wort: Weicht der Sollwert der WP von seinem Wert ab (z. B. weil er
+    in der App geändert wurde), setzt er ihn zurück."""
 
     EIN_MIN = 10        # so lange muss der Start-Überschuss anliegen
     HOCH_MIN = 10       # so lange muss der Überschuss für die nächste Stufe anliegen
     RUNTER_MIN = 0.5    # so lange muss Netzbezug / Akku-Entladung anliegen
-    SCHRITT_MIN = 15    # Mindestabstand vor der nächsten Anhebung (WP muss reagieren)
+    SCHRITT_MIN = 15    # Mindestabstand vor der nächsten PV-Anhebung (WP muss reagieren)
     RUNTER_ABSTAND_MIN = 0.5  # Mindestabstand vor dem nächsten Zurücknehmen
     MIN_LAUF_MIN = 30   # Anhebung mindestens so lange halten, bevor zurück auf den Normalwert
     PAUSE_MIN = 30      # nach dem Zurücksetzen frühestens wieder anheben
-    SOC_AUS = 85        # Akku darunter → sofort zurück auf den Normalwert
+    SOC_AUS = 85        # Akku darunter → PV-Anhebung sofort zurück
     CLOUD_MIN = 3       # nach einem Befehl so lange warten, bis die Bosch-Cloud den Wert meldet
-    RAUM_INTERVALL_MIN = 60  # Standard: höchstens ein Raum-Regelschritt pro Stunde (Heizkörper sind träge)
+    RAUM_SCHRITT = 0.5  # Raum-Regelung: Schrittweite des Sollwerts (Auflösung der WP)
+    TREND_MIN = 0.05    # K in einem Intervall, ab denen die Raumtemperatur als steigend/fallend gilt
 
     def __init__(self, o, cfg, session=None, jetzt=None):
         self.o, self.cfg = o, cfg
         self.sess, self.base = session or hk.ha_session(cfg)
         self._jetzt = jetzt or (lambda: pd.Timestamp.now(tz="UTC"))
         z = json.loads(ZUSTAND.read_text()) if ZUSTAND.exists() else {}
-        self.stufe = z.get("stufe", 0)            # PV-Anhebung in K
-        self.raum_stufe = z.get("raum_stufe", 0)  # Raum-Anhebung in K
         ts = lambda k: pd.Timestamp(z[k]) if z.get(k) else None
+        self.stufe = z.get("stufe", 0)                 # PV-Anhebung in K
         self.geaendert, self.aktiv_seit = ts("geaendert"), ts("aktiv_seit")
-        self.raum_geaendert = ts("raum_geaendert")
-        self.raum_log = z.get("raum_log", {})     # Datum → Minuten mit Raum-Anhebung
-        self.ein_seit = self.hoch_seit = self.runter_seit = self.kalt_seit = None
+        self.raum_soll = z.get("raum_soll")            # Raum-Sollwert in °C (None = noch nicht gesetzt)
+        self.raum_phase = z.get("raum_phase")          # nacht / aufheizen / tag
+        self.raum_eval = ts("raum_eval")               # letzte Raum-Prüfung
+        self.raum_log = z.get("raum_log", {})          # Datum → Minuten über dem Ziel (Kurve zu niedrig?)
+        self.raum_log_runter = z.get("raum_log_runter", {})  # Datum → Minuten unter dem Ziel (Kurve zu hoch?)
+        self.verlauf = []                              # (Zeit, Raumtemperatur) für die Trendprüfung
+        self.ein_seit = self.hoch_seit = self.runter_seit = None
         self.gesendet = self.status_zeit = self.letzter_schritt = None
+        self.trend = math.nan
         self.pausiert = False
         self.grund = z.get("grund", "Regler gestartet")
 
-    @property
-    def wirksam(self):
-        return max(self.stufe, self.raum_stufe)
+    # ---- Sollwert
+    def _raum_an(self):
+        return bool(self.o.get("raum_steuerung"))
+
+    def _grenzen(self):
+        return float(self.o.get("raum_min", 18.0)), float(self.o.get("raum_max", 24.0))
+
+    def _basis(self):
+        if self._raum_an() and self.raum_soll is not None:
+            return float(self.raum_soll)
+        return float(self.o["pv_basis"])
+
+    def soll_wert(self):
+        lo, hi = self._grenzen()
+        return min(max(self._basis() + self.stufe, lo), hi)
+
+    def _lokal(self, jetzt):
+        return jetzt.tz_convert(self.cfg["homeassistant"]["zeitzone"])
+
+    def _nacht(self, jetzt):
+        lokal = self._lokal(jetzt)
+        h = lokal.hour + lokal.minute / 60
+        return h >= float(self.o.get("raum_nacht_ab", 20)) or h < float(self.o.get("raum_morgen_ab", 7))
 
     # ---- Home Assistant
     def _wert(self, spec):
@@ -73,34 +94,34 @@ class PVRegler:
 
     def _setzen(self, stufe, jetzt, grund, werte):
         """PV-Stufe ändern."""
-        basis = float(self.o["pv_basis"])
         if self.stufe == 0 and stufe > 0:
             self.aktiv_seit = jetzt
-        alt = self.wirksam
+        alt = self.soll_wert()
         self.stufe, self.geaendert = stufe, jetzt
         self.ein_seit = self.hoch_seit = self.runter_seit = None
-        if self.wirksam != alt:
-            self._senden(basis + self.wirksam, jetzt)
-        zusatz = f", Raum hält +{self.raum_stufe} K" if self.raum_stufe > stufe else ""
-        self._melden(f"Sollwert {basis + self.wirksam:g} °C (PV +{stufe} K{zusatz}): {grund}", werte)
+        if abs(self.soll_wert() - alt) >= 0.05:
+            self._senden(self.soll_wert(), jetzt)
+        self._melden(f"Sollwert {self.soll_wert():g} °C (PV +{stufe} K): {grund}", werte)
 
-    def _raum_setzen(self, stufe, jetzt, grund, werte):
-        """Raum-Stufe ändern."""
-        basis = float(self.o["pv_basis"])
-        alt = self.wirksam
-        self.raum_stufe, self.raum_geaendert = stufe, jetzt
-        self.kalt_seit = None
-        if self.wirksam != alt:
-            self._senden(basis + self.wirksam, jetzt)
-        zusatz = f", PV hält +{self.stufe} K" if self.stufe > stufe else ""
-        self._melden(f"Sollwert {basis + self.wirksam:g} °C (Raum +{stufe} K{zusatz}): {grund}", werte)
+    def _raum_setzen(self, wert, jetzt, grund, werte):
+        """Raum-Sollwert ändern. Gibt True zurück, wenn sich der Sollwert der WP geändert hat."""
+        lo, hi = self._grenzen()
+        alt = self.soll_wert()
+        self.raum_soll = min(max(round(wert * 2) / 2, lo), hi)
+        self.raum_eval = jetzt
+        neu = self.soll_wert()
+        if abs(neu - alt) >= 0.05:
+            self._senden(neu, jetzt)
+        zusatz = f", PV +{self.stufe} K" if self.stufe else ""
+        self._melden(f"Sollwert {neu:g} °C (Raum {self.raum_soll:g} °C{zusatz}): {grund}", werte)
+        return abs(neu - alt) >= 0.05
 
     def _speichern(self):
         iso = lambda t: t.isoformat() if t is not None else None
         ZUSTAND.write_text(json.dumps({
             "stufe": self.stufe, "geaendert": iso(self.geaendert), "aktiv_seit": iso(self.aktiv_seit),
-            "raum_stufe": self.raum_stufe, "raum_geaendert": iso(self.raum_geaendert),
-            "raum_log": self.raum_log, "grund": self.grund}))
+            "raum_soll": self.raum_soll, "raum_phase": self.raum_phase, "raum_eval": iso(self.raum_eval),
+            "raum_log": self.raum_log, "raum_log_runter": self.raum_log_runter, "grund": self.grund}))
 
     def _melden(self, grund, werte):
         print(f"Sollwert-Regler: {grund}")
@@ -108,22 +129,30 @@ class PVRegler:
         self._speichern()
         self._status(werte)
 
-    def raum_stunden(self, tage=7):
-        """Ø Stunden pro Tag mit Raum-Anhebung über die letzten vollen Tage."""
-        heute = self._jetzt().tz_convert(self.cfg["homeassistant"]["zeitzone"]).date()
+    def _stunden(self, log, tage=7):
+        """Ø Stunden pro Tag über die letzten vollen Tage."""
+        heute = self._lokal(self._jetzt()).date()
         tage_liste = [str(heute - pd.Timedelta(days=i)) for i in range(1, tage + 1)]
-        return round(sum(self.raum_log.get(t, 0) for t in tage_liste) / 60 / tage, 1)
+        return round(sum(log.get(t, 0) for t in tage_liste) / 60 / tage, 1)
+
+    def raum_stunden(self, tage=7):
+        return self._stunden(self.raum_log, tage)
 
     def _status(self, werte):
         """Status-Sensor schreiben – auch regelmäßig, weil HA ihn bei einem Neustart verwirft."""
         iso = lambda t: t.isoformat() if t is not None else None
         self.status_zeit = self._jetzt()
+        ziel = float(self.o.get("raum_ziel", 21.0))
+        angehoben = self.stufe > 0 or (self._raum_an() and self.raum_soll is not None
+                                       and abs(self.raum_soll - ziel) >= 0.05 and self.raum_phase == "tag")
         self.sess.post(f"{self.base}/api/states/{STATUS_SENSOR}", timeout=30, json={
-            "state": "pausiert" if self.pausiert else ("an" if self.wirksam > 0 else "aus"),
-            "attributes": {"friendly_name": "Heizkurve Sollwert-Anhebung", "icon": "mdi:thermometer-chevron-up",
-                           "stufe_k": self.stufe, "raum_stufe_k": self.raum_stufe,
-                           "sollwert": float(self.o["pv_basis"]) + self.wirksam,
-                           "raum_anhebung_h_tag_7d": self.raum_stunden(),
+            "state": "pausiert" if self.pausiert else ("an" if angehoben else "aus"),
+            "attributes": {"friendly_name": "Heizkurve Sollwert-Regler", "icon": "mdi:thermometer-auto",
+                           "sollwert": self.soll_wert(), "stufe_k": self.stufe,
+                           "raum_soll": self.raum_soll, "raum_phase": self.raum_phase,
+                           "raum_trend_k": None if pd.isna(self.trend) else round(self.trend, 2),
+                           "raum_hoch_h_tag_7d": self.raum_stunden(),
+                           "raum_runter_h_tag_7d": self._stunden(self.raum_log_runter),
                            "grund": self.grund, "seit": iso(self.geaendert), **werte}})
 
     @staticmethod
@@ -139,7 +168,7 @@ class PVRegler:
         return r.status_code == 200 and r.json().get("state") == "off"
 
     def _raum_temp(self):
-        """Mittel der Räume, die für die Nachregelung zählen (alle außer fuehrend: false)."""
+        """Mittel der Räume, die für die Regelung zählen (alle außer fuehrend: false)."""
         werte = []
         for r in self.cfg.get("raum", []):
             if r.get("fuehrend") is False:
@@ -153,75 +182,105 @@ class PVRegler:
                 werte.append(v)
         return sum(werte) / len(werte) if werte else math.nan
 
+    def _trend(self, jetzt, raum_t, minuten):
+        """Änderung der Raumtemperatur gegenüber vor `minuten` (NaN, wenn noch kein Wert so alt ist)."""
+        if pd.isna(raum_t):
+            return math.nan
+        self.verlauf.append((jetzt, raum_t))
+        self.verlauf = [(t, v) for t, v in self.verlauf if self._seit(t, jetzt) <= minuten + 90]
+        alt = [v for t, v in self.verlauf if self._seit(t, jetzt) >= minuten]
+        return raum_t - alt[-1] if alt else math.nan
+
     def _protokoll(self, jetzt):
-        """Minuten mit Raum-Anhebung pro Tag mitzählen (für den Hinweis „Kurve zu niedrig“)."""
-        if self.letzter_schritt is not None and self.raum_stufe > 0:
-            tag = str(jetzt.tz_convert(self.cfg["homeassistant"]["zeitzone"]).date())
-            self.raum_log[tag] = round(self.raum_log.get(tag, 0) + min(self._seit(self.letzter_schritt, jetzt), 5), 1)
-            if len(self.raum_log) > 40:
-                for k in sorted(self.raum_log)[:-40]:
-                    del self.raum_log[k]
+        """Minuten über/unter dem Ziel pro Tag mitzählen (für den Hinweis an die Heizkurve)."""
+        if self.letzter_schritt is not None and self._raum_an() and self.raum_soll is not None:
+            dt = min(self._seit(self.letzter_schritt, jetzt), 5)
+            tag = str(self._lokal(jetzt).date())
+            ziel = float(self.o.get("raum_ziel", 21.0))
+            if self.raum_phase in ("aufheizen", "tag") and self.raum_soll > ziel + 0.05:
+                self.raum_log[tag] = round(self.raum_log.get(tag, 0) + dt, 1)
+            if self.raum_phase == "tag" and self.raum_soll < ziel - 0.05:
+                self.raum_log_runter[tag] = round(self.raum_log_runter.get(tag, 0) + dt, 1)
+            for log in (self.raum_log, self.raum_log_runter):
+                for k in sorted(log)[:-40]:
+                    del log[k]
         self.letzter_schritt = jetzt
 
     # ---- Regelung
-    def _raum_regeln(self, jetzt, phase, basis, raum_t, werte, aussen=math.nan):
-        """Raum-Nachregelung. Gibt True zurück, wenn sie den Sollwert geändert hat."""
+    def _raum_regeln(self, jetzt, raum_t, werte, aussen=math.nan):
+        """Raum-Regelung. Gibt True zurück, wenn sie den Sollwert der WP geändert hat."""
         o = self.o
-        if not o.get("raum_steuerung"):
-            if self.raum_stufe:
-                self._raum_setzen(0, jetzt, "Raum-Nachregelung ausgeschaltet", werte)
-                return True
-            return False
-        grenze = float(self.cfg["anlage"].get("heizgrenze", 15.0))
-        if not pd.isna(aussen) and aussen >= grenze:
-            # außerhalb der Heizsaison (über der Heizgrenze) nicht eingreifen
-            self.kalt_seit = None
-            if self.raum_stufe:
-                self._raum_setzen(0, jetzt, f"außen {aussen:.0f} °C ≥ Heizgrenze {grenze:g} °C", werte)
+        if not self._raum_an():
+            if self.raum_soll is not None:
+                alt = self.soll_wert()
+                self.raum_soll, self.raum_phase = None, None
+                if abs(self.soll_wert() - alt) >= 0.05:
+                    self._senden(self.soll_wert(), jetzt)
+                self._melden("Raum-Regelung ausgeschaltet", werte)
                 return True
             return False
         ziel = float(o.get("raum_ziel", 21.0))
-        abstand = float(o.get("raum_abstand", 0.3))
-        r_max = int(o.get("raum_max_anhebung", 2))
-        if phase < basis - 0.05:
-            self.kalt_seit = None
-            if self.raum_stufe:
-                self._raum_setzen(0, jetzt, "Absenkbetrieb begonnen", werte)
-                return True
+        band = float(o.get("raum_abstand", 0.3))
+        intervall = float(o.get("raum_intervall_min", 45))
+
+        # Phase 1: Absenkung – fester Wert, keine Nachregelung
+        if self._nacht(jetzt):
+            self.raum_phase = "nacht"
+            if self.raum_soll is None or abs(self.raum_soll - float(o.get("raum_absenk", 19.0))) >= 0.05:
+                return self._raum_setzen(float(o.get("raum_absenk", 19.0)), jetzt, "Nachtabsenkung", werte)
             return False
+
+        if self.raum_soll is None:  # Start tagsüber ohne gespeicherten Zustand
+            self.raum_phase = "tag"
+            return self._raum_setzen(ziel, jetzt, "Regler gestartet", werte)
+        if self.raum_phase in (None, "nacht"):
+            self.raum_phase, self.raum_eval = "aufheizen", None  # Phase 2 beginnt, erster Schritt sofort
         if pd.isna(raum_t):
             return False
-        intervall = float(o.get("raum_intervall_min", self.RAUM_INTERVALL_MIN))
-        seit_raum = self._seit(self.raum_geaendert, jetzt) if self.raum_geaendert is not None else float("inf")
-        if raum_t >= ziel - 0.05:
-            # Ziel erreicht → sofort zurück auf den Normalwert
-            self.kalt_seit = None
-            if self.raum_stufe:
-                self._raum_setzen(0, jetzt, f"Räume Ø {raum_t:.1f} °C – Ziel {ziel:g} °C erreicht", werte)
-                return True
+        if self.raum_eval is not None and self._seit(self.raum_eval, jetzt) < intervall:
             return False
-        zu_kalt = raum_t <= ziel - abstand + 0.01
-        self.kalt_seit = (self.kalt_seit or jetzt) if zu_kalt else None
-        # morgens nach der Absenkung sind die Räume ohnehin noch kühl → erst ab raum_ab_uhr anheben
-        lokal = jetzt.tz_convert(self.cfg["homeassistant"]["zeitzone"])
-        ab = float(o.get("raum_ab_uhr", 10))
-        if lokal.hour + lokal.minute / 60 < ab:
-            return False
-        if (zu_kalt and self.raum_stufe < r_max and self._seit(self.kalt_seit, jetzt) >= intervall
-                and seit_raum >= intervall):
-            self._raum_setzen(self.raum_stufe + 1, jetzt,
-                              f"Räume Ø {raum_t:.1f} °C, Ziel {ziel:g} °C", werte)
-            return True
+        steigt = not pd.isna(self.trend) and self.trend > self.TREND_MIN
+        faellt = not pd.isna(self.trend) and self.trend < -self.TREND_MIN
+        grenze = float(self.cfg["anlage"].get("heizgrenze", 15.0))
+        warm = not pd.isna(aussen) and aussen >= grenze  # außerhalb der Heizsaison nicht anheben
+
+        # Phase 2: sanftes Aufheizen bis zum Ziel. Beim Aufheizen steigen die Räume fast immer – gewartet
+        # wird nur, wenn sie schon deutlich steigen (raum_aufheiz_trend_k je Intervall), sonst bleibt die Rampe stehen.
+        if self.raum_phase == "aufheizen":
+            # Die Rampe läuft nur bis zum Ziel-Sollwert – die Räume hinken hinterher, ein Weiterdrehen würde
+            # überschwingen. Danach übernimmt die Tagesregelung.
+            if raum_t >= ziel - 0.05 or self.raum_soll >= ziel - 0.05:
+                self.raum_phase = "tag"
+                self._melden(f"Aufheizen fertig: Sollwert {self.raum_soll:g} °C, Räume Ø {raum_t:.1f} °C", werte)
+                return False
+            steigt = not pd.isna(self.trend) and self.trend >= float(o.get("raum_aufheiz_trend_k", 0.3))
+            if steigt or warm:
+                self.raum_eval = jetzt
+                if steigt:
+                    self.grund = f"Aufheizen: Räume Ø {raum_t:.1f} °C steigen noch – Sollwert bleibt"
+                return False
+            return self._raum_setzen(self.raum_soll + self.RAUM_SCHRITT, jetzt,
+                                     f"Aufheizen: Räume Ø {raum_t:.1f} °C", werte)
+
+        # Phase 3: Regelung tagsüber
+        self.raum_eval = jetzt
+        if raum_t < ziel - band and not steigt and not warm:
+            return self._raum_setzen(self.raum_soll + self.RAUM_SCHRITT, jetzt,
+                                     f"Räume Ø {raum_t:.1f} °C unter {ziel - band:g} °C", werte)
+        if raum_t > ziel + band and not faellt:
+            return self._raum_setzen(self.raum_soll - self.RAUM_SCHRITT, jetzt,
+                                     f"Räume Ø {raum_t:.1f} °C über {ziel + band:g} °C", werte)
         return False
 
     def schritt(self):
         o, sens = self.o, self.cfg["sensoren"]
         jetzt = self._jetzt()
         if self._schalter_aus():
-            # Pause: Sollwert gehört dem Nutzer; nach dem Einschalten startet der Regler beim Normalwert
+            # Pause: Sollwert gehört dem Nutzer; danach startet der Regler neu nach Uhrzeit
             if not self.pausiert:
-                self.pausiert, self.stufe, self.raum_stufe, self.geaendert = True, 0, 0, jetzt
-                self.ein_seit = self.hoch_seit = self.runter_seit = self.kalt_seit = None
+                self.pausiert, self.stufe, self.geaendert = True, 0, jetzt
+                self.raum_soll, self.raum_phase, self.raum_eval = None, None, None
+                self.ein_seit = self.hoch_seit = self.runter_seit = None
                 self._melden("pausiert – Sollwert wird nicht verändert", {})
             elif self.status_zeit is None or self._seit(self.status_zeit, jetzt) >= 10:
                 self._status({})
@@ -231,12 +290,18 @@ class PVRegler:
             self._melden("wieder aktiv", {})
         self._protokoll(jetzt)
         pv_an = bool(o.get("pv_steuerung"))
-        basis = float(o["pv_basis"])
         stufe_min, stufe_max = int(o["pv_min_anhebung"]), int(o["pv_max_anhebung"])
         soll = self._wert(o["pv_sollwert"])
-        phase = self._wert(sens["wp_raum_soll"])  # aktueller Raum-Sollwert: Heizen oder Absenken
-        if any(pd.isna(v) for v in (soll, phase)):
+        phase = self._wert(sens["wp_raum_soll"])  # aktueller Raum-Sollwert der WP: Heizen oder Absenken
+        if pd.isna(soll):
             return
+        # Heizphase: mit Raum-Regelung nach Uhrzeit (WP steht durchgehend auf Heizen), sonst nach WP
+        if self._raum_an():
+            heizphase = not self._nacht(jetzt)
+        else:
+            if pd.isna(phase):
+                return
+            heizphase = phase >= float(o["pv_basis"]) - 0.05
         soc = netz = ueberschuss = entladung = math.nan
         aussen = self._wert(sens["aussen"])
         if pv_an:
@@ -253,23 +318,23 @@ class PVRegler:
                     akku = self._wert(o["pv_akku_leistung"])
                     if not pd.isna(akku):
                         entladung = max(-akku if o.get("pv_akku_laden_positiv", True) else akku, 0.0)
-        raum_t = self._raum_temp() if o.get("raum_steuerung") else math.nan
+        raum_t = self._raum_temp() if self._raum_an() else math.nan
+        self.trend = self._trend(jetzt, raum_t, float(o.get("raum_intervall_min", 45)))
         rund = lambda v, n=0: None if pd.isna(v) else round(v, n)
         werte = {"ueberschuss_w": rund(ueberschuss), "akku_soc": rund(soc), "netz_w": rund(netz),
                  "akku_entladung_w": rund(entladung), "raum_temp": rund(raum_t, 2)}
         if self.status_zeit is None or self._seit(self.status_zeit, jetzt) >= 10:
             self._status(werte)
 
-        ziel = basis + self.wirksam
+        ziel = self.soll_wert()
         unterwegs = self.gesendet is not None and self._seit(self.gesendet, jetzt) < self.CLOUD_MIN
         if abs(soll - ziel) >= 0.05 and not unterwegs:
-            # Abweichung (z. B. in der App geändert) → zurück auf die Stufe des Reglers
+            # Abweichung (z. B. in der App geändert) → zurück auf den Wert des Reglers
             self._senden(ziel, jetzt)
-            self._melden(f"Sollwert {soll:g} °C → {ziel:g} °C korrigiert (+{self.wirksam} K)", werte)
+            self._melden(f"Sollwert {soll:g} °C → {ziel:g} °C korrigiert", werte)
             return
 
-        # Raum-Nachregelung zuerst: zurück, sobald das Ziel erreicht ist, hoch nur langsam
-        if self._raum_regeln(jetzt, phase, basis, raum_t, werte, aussen):
+        if self._raum_regeln(jetzt, raum_t, werte, aussen):
             return
 
         if not pv_an:
@@ -277,12 +342,12 @@ class PVRegler:
                 self._setzen(0, jetzt, "PV-Steuerung aus", werte)
             return
         zu_wenig = netz > o["pv_bezug_w"] or entladung > o.get("pv_entladung_w", 100)
-        if abs(soll - ziel) >= 0.05 and self.wirksam > 0 and not zu_wenig:
+        if abs(soll - self.soll_wert()) >= 0.05 and not zu_wenig:
             return  # eigener Befehl noch unterwegs zur Bosch-Cloud – nur fürs Zurücknehmen nicht warten
         seit_aenderung = self._seit(self.geaendert, jetzt) if self.geaendert is not None else float("inf")
 
         if self.stufe == 0:
-            bereit = (phase >= basis - 0.05 and soc >= o["pv_akku_min"]
+            bereit = (heizphase and soc >= o["pv_akku_min"]
                       and ueberschuss >= o["pv_ueberschuss_w"]
                       and not (aussen >= o.get("pv_heizgrenze", self.cfg["anlage"]["heizgrenze"])))
             self.ein_seit = (self.ein_seit or jetzt) if bereit else None
@@ -291,7 +356,7 @@ class PVRegler:
             return
 
         # angehoben: sofort zurück?
-        if phase < basis - 0.05:
+        if not heizphase:
             return self._setzen(0, jetzt, "Absenkbetrieb begonnen", werte)
         if soc < self.SOC_AUS:
             return self._setzen(0, jetzt, f"Akku unter {self.SOC_AUS} %", werte)

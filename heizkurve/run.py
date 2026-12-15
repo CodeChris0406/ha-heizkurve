@@ -62,27 +62,35 @@ def build_config(o):
 
 
 def raum_hinweis(o, cfg, B):
-    """Greift die Raum-Nachregelung oft ein, ist die Heizkurve zu niedrig → Hinweis im Bericht."""
+    """Steht der Raum-Sollwert tagsüber oft über (unter) dem Ziel, ist die Heizkurve zu niedrig (zu hoch)."""
     if not o.get("raum_steuerung"):
         return
     try:
-        log = json.loads(Path("/data/pv_regler.json").read_text()).get("raum_log", {})
+        z = json.loads(Path("/data/pv_regler.json").read_text())
     except (OSError, ValueError):
         return
     heute = pd.Timestamp.now(tz=cfg["homeassistant"]["zeitzone"]).date()
     tage = [str(heute - pd.Timedelta(days=i)) for i in range(1, 8)]
-    h = sum(log.get(t, 0) for t in tage) / 60 / 7
-    B.meta["raum_anhebung_h_tag"] = round(h, 1)
-    if h >= 2:
-        fp, ep = o["fusspunkt"], o["endpunkt"]
+    stunden = lambda log: sum(log.get(t, 0) for t in tage) / 60 / 7
+    hoch, runter = stunden(z.get("raum_log", {})), stunden(z.get("raum_log_runter", {}))
+    B.meta["raum_hoch_h_tag"], B.meta["raum_runter_h_tag"] = round(hoch, 1), round(runter, 1)
+    fp, ep = o["fusspunkt"], o["endpunkt"]
+    ziel = o.get("raum_ziel", 21)
+    if hoch >= 2 and hoch > runter:
         neu = f" ({fp:g} → {fp + 1:g} / {ep:g} → {ep + 1:g} °C)" if fp > 0 and ep > 0 else ""
-        B.add("aktion", f"Heizkurve: Nachregelung hebt Ø {h:.1f} h/Tag an",
-              f"In den letzten 7 Tagen mussten die Räume im Schnitt {h:.1f} Stunden pro Tag über den "
-              f"Bosch-Sollwert nachgeheizt werden. Die Kurve ist dafür zu niedrig: Fußpunkt und Endpunkt "
-              f"um 1 K anheben{neu}. Das ist effizienter als ständiges Nachregeln.")
-    elif h > 0:
-        B.add("info", f"Raum-Nachregelung: Ø {h:.1f} h/Tag",
-              "Die Nachregelung greift nur selten ein – die Heizkurve passt.")
+        B.add("aktion", f"Heizkurve: Raum-Regelung hebt Ø {hoch:.1f} h/Tag an",
+              f"In den letzten 7 Tagen stand der Sollwert der WP im Schnitt {hoch:.1f} Stunden pro Tag über "
+              f"{ziel:g} °C, damit die Räume warm genug wurden. Die Kurve ist dafür zu niedrig: Fußpunkt und "
+              f"Endpunkt um 1 K anheben{neu}. Das ist effizienter als ständiges Nachregeln.")
+    elif runter >= 2:
+        neu = f" ({fp:g} → {fp - 1:g} / {ep:g} → {ep - 1:g} °C)" if fp > 0 and ep > 0 else ""
+        B.add("aktion", f"Heizkurve: Raum-Regelung senkt Ø {runter:.1f} h/Tag ab",
+              f"In den letzten 7 Tagen stand der Sollwert der WP tagsüber im Schnitt {runter:.1f} Stunden pro "
+              f"Tag unter {ziel:g} °C, weil die Räume zu warm wurden. Die Kurve ist dafür zu hoch: Fußpunkt und "
+              f"Endpunkt um 1 K senken{neu}. Das spart Strom.")
+    elif hoch > 0 or runter > 0:
+        B.add("info", f"Raum-Regelung: Ø {hoch:.1f} h/Tag über, {runter:.1f} h/Tag unter dem Ziel",
+              "Die Regelung muss nur selten vom Ziel abweichen – die Heizkurve passt.")
 
 
 def auswertung(o, cfg):
@@ -238,10 +246,11 @@ def main():
               f"Sollwert {o['pv_basis']:g} °C + {o['pv_min_anhebung']}…{o['pv_max_anhebung']} K "
               f"(nächste Stufe ab {o['pv_schritt_w']} W Überschuss, eine Stufe zurück bei Netzbezug > {o['pv_bezug_w']} W)")
     if o.get("raum_steuerung"):
-        print(f"Raum-Nachregelung aktiv: Räume Ø ≤ {o.get('raum_ziel', 21) - o.get('raum_abstand', 0.3):g} °C "
-              f"seit {o.get('raum_intervall_min', 60)} min → +1 K (höchstens ein Schritt je "
-              f"{o.get('raum_intervall_min', 60)} min, max. +{o.get('raum_max_anhebung', 2)} K), "
-              f"sofort zurück bei {o.get('raum_ziel', 21):g} °C")
+        print(f"Raum-Regelung aktiv (WP-Zeitprogramm muss durchgehend auf Heizen stehen): "
+              f"nachts {o.get('raum_nacht_ab', 20)}–{o.get('raum_morgen_ab', 7)} Uhr {o.get('raum_absenk', 19):g} °C, "
+              f"danach Aufheizen in 0,5-K-Schritten je {o.get('raum_intervall_min', 45)} min bis "
+              f"{o.get('raum_ziel', 21):g} °C, tagsüber ±0,5 K bei Abweichung > {o.get('raum_abstand', 0.3):g} K; "
+              f"Grenzen {o.get('raum_min', 18):g}–{o.get('raum_max', 24):g} °C")
     if o["pv_steuerung"] or o.get("raum_steuerung"):
         threading.Thread(target=pv_schleife, args=(o, cfg), daemon=True).start()
     if not cfg["sensoren"]["aussen"]:

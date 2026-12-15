@@ -42,20 +42,28 @@ Hebt den Komfort-Sollwert der Wärmepumpe in 1-K-Stufen an, solange Solarstrom �
 - Status: `sensor.heizkurve_pv_anhebung` (`an`/`aus`/`pausiert`, Attribut `grund`). Angehobene Stunden werden
   (samt 3 h Nachlauf) nicht für die Heizkurven-Bewertung verwendet.
 
-## Raum-Nachregelung (optional, `raum_steuerung: true`)
+## Raum-Regelung (optional, `raum_steuerung: true`)
 
-Hebt den Komfort-Sollwert an, wenn die Räume in der Heizzeit zu kühl sind – zusätzlich zur Heizkurve.
+Steuert den Komfort-Sollwert der Wärmepumpe über den Tag. **Voraussetzung: Das Zeitprogramm der Wärmepumpe
+steht durchgehend auf „Heizen“** – Absenkung und Aufheizen übernimmt der Regler.
 
 - Messwert: Mittel aller Räume aus `raeume` außer denen mit `fuehrend: false`.
-- **Hoch nur langsam:** Liegt das Mittel ein Intervall (`raum_intervall_min`, Standard 60 min) lang bei
-  `raum_ziel` − `raum_abstand` oder darunter, +1 K; höchstens eine Stufe je Intervall, bis `raum_max_anhebung` K.
-- **Erst ab `raum_ab_uhr`** (Standard 10 Uhr): Morgens nach der Absenkung sind die Räume ohnehin noch kühl.
-- **Zurück sofort:** sobald `raum_ziel` erreicht ist, der Absenkbetrieb beginnt, pausiert wird oder es außen
-  über der Heizgrenze ist.
-- Nur unterhalb der Heizgrenze (`heizgrenze`, Standard 15 °C außen), also nicht im Sommer.
-- Zusammen mit dem PV-Teil gilt die höhere Anhebung. Gleicher Pause-Schalter (`pv_schalter`) und Status-Sensor
-  (`sensor.heizkurve_pv_anhebung`, Attribut `raum_stufe_k`).
-- Hebt die Nachregelung im Schnitt 2 h pro Tag oder mehr an, empfiehlt die Auswertung eine höhere Heizkurve.
+- Feste Wartezeit nach jeder Sollwertänderung: `raum_intervall_min` (Standard 45 min); Schrittweite 0,5 K.
+- **Trend:** Vergleich der Raumtemperatur mit dem Wert von vor einem Intervall.
+- **Phase 1 – Absenkung** (`raum_nacht_ab` bis `raum_morgen_ab`, Standard 20–7 Uhr): Sollwert `raum_absenk`
+  (Standard 19 °C), keine Nachregelung.
+- **Phase 2 – sanftes Aufheizen** (ab `raum_morgen_ab`): je Intervall +0,5 K bis zum Sollwert `raum_ziel`, aber
+  nicht, solange die Räume schon deutlich wärmer werden (mindestens `raum_aufheiz_trend_k`, Standard 0,3 K je
+  Intervall – beim Aufheizen steigen sie fast immer etwas). Die Rampe endet beim Ziel-Sollwert, weil die Räume
+  hinterherhinken; ein Weiterdrehen würde überschwingen. Danach (oder sobald die Räume das Ziel erreichen) → Phase 3.
+- **Phase 3 – Regelung tagsüber:** unter `raum_ziel` − `raum_abstand` +0,5 K (nicht, wenn die Räume schon wärmer
+  werden), über `raum_ziel` + `raum_abstand` −0,5 K (nicht, wenn sie schon kühler werden). Über der Heizgrenze
+  wird nicht angehoben.
+- Harte Grenzen für den Sollwert: `raum_min` … `raum_max` (Standard 18–24 °C).
+- Der PV-Teil hebt zusätzlich an (Sollwert = Raum-Sollwert + PV-Stufe). Gleicher Pause-Schalter (`pv_schalter`) und
+  Status-Sensor (`sensor.heizkurve_pv_anhebung`, Attribute `raum_soll`, `raum_phase`, `raum_trend_k`).
+- Steht der Sollwert tagsüber im Schnitt 2 h/Tag oder mehr über (unter) dem Ziel, empfiehlt die Auswertung,
+  die Heizkurve um 1 K anzuheben (zu senken).
 
 ## Installation
 
@@ -86,7 +94,7 @@ Wird ein Sensor `aussen` leer gelassen, listet das Protokoll beim Start alle pas
 | `raeume` | `name`, `entity` (climate oder Temperatursensor), optional `soll`, `fuehrend: false` |
 | `anlage_geaendert` | Zeitpunkt der letzten Änderung an Ventilen/Pumpe, z. B. `2026-10-22 18:30` – Bewertung beginnt danach neu |
 | `pv_…` | PV-Regler, siehe oben; `pv_schalter` = optionaler Pause-Schalter |
-| `raum_…` | Raum-Nachregelung, siehe oben |
+| `raum_…` | Raum-Regelung, siehe oben |
 
 ### Sensoren
 

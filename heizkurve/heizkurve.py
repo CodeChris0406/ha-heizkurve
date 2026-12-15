@@ -422,17 +422,18 @@ def analyse(raw, cfg, start, end):
     elif "ist_kurve" in B.meta:
         akt = (B.meta["ist_kurve"]["fusspunkt"], B.meta["ist_kurve"]["endpunkt"], "aus Messdaten geschätzt")
 
-    # ---- Stunden mit angehobenem WP-Sollwert (PV-Überschuss, Tests) samt 3 h Nachlauf nicht bewerten
+    # ---- Stunden mit verändertem WP-Sollwert (PV-Überschuss, Raum-Regelung, Tests) samt 3 h Nachlauf
+    #      nicht bewerten – dort hat nicht die Heizkurve allein die Raumtemperatur bestimmt
     angehoben = np.zeros(len(H), bool)
     if "wp_raum_soll" in H and anl.get("wp_komfort") is not None:
-        a = (H["wp_raum_soll"] > anl["wp_komfort"] + 0.1).astype(float)
+        a = ((H["wp_raum_soll"] - anl["wp_komfort"]).abs() > 0.1).astype(float)
         angehoben = a.rolling(4, min_periods=1).max().fillna(0).to_numpy() > 0
         if angehoben.any():
             B.meta["angehoben_h"] = int(angehoben.sum())
-            B.add("info", f"{int(angehoben.sum())} Stunden mit angehobenem Sollwert ausgeklammert",
-                  "In diesen Stunden (PV-Überschuss oder manuelle Anhebung, jeweils plus 3 h Nachlauf) "
-                  "stand der Komfort-Sollwert der Wärmepumpe über dem Normalwert. Sie fließen nicht in die "
-                  "Bewertung der Heizkurve ein.")
+            B.add("info", f"{int(angehoben.sum())} Stunden mit verändertem Sollwert ausgeklammert",
+                  "In diesen Stunden (PV-Überschuss, Raum-Regelung oder manuelle Änderung, jeweils plus 3 h "
+                  "Nachlauf) stand der Komfort-Sollwert der Wärmepumpe nicht auf dem Normalwert. Sie fließen "
+                  "nicht in die Bewertung der Heizkurve ein.")
 
     # ---- Nur Raumdaten seit der letzten Kurvenänderung (plus 12 h Einschwingen) bewerten
     ausblenden = angehoben
