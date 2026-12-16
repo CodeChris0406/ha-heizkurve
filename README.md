@@ -50,11 +50,13 @@ steht durchgehend auf „Heizen“** – Absenkung und Aufheizen übernimmt der 
 - Messwert: Mittel aller Räume aus `raeume` außer denen mit `fuehrend: false`.
 - Feste Wartezeit nach jeder Sollwertänderung: `raum_intervall_min` (Standard 45 min); Schrittweite 0,5 K.
 - **Trend:** Vergleich der Raumtemperatur mit dem Wert von vor einem Intervall.
-- **Phase 1 – Absenkung** (`raum_nacht_ab` bis `raum_morgen_ab`, Standard 20–7 Uhr): Sollwert `raum_absenk`
-  (Standard 19 °C), keine Nachregelung.
-- **Phase 2 – sanftes Aufheizen** (ab `raum_morgen_ab`): je Intervall +0,5 K bis zum Sollwert `raum_ziel`, aber
-  nicht, solange die Räume schon deutlich wärmer werden (mindestens `raum_aufheiz_trend_k`, Standard 0,3 K je
-  Intervall – beim Aufheizen steigen sie fast immer etwas). Die Rampe endet beim Ziel-Sollwert, weil die Räume
+- **Phase 1 – Absenkung** (ab `raum_nacht_ab`, Standard 20 Uhr): Sollwert `raum_absenk` (Standard 19 °C),
+  keine Nachregelung.
+- **Phase 2 – sanftes Aufheizen:** beginnt bei der aktuellen Raumtemperatur (auf 0,5 K abgerundet, nicht unter
+  `raum_absenk`) und so früh, dass der Ziel-Sollwert `raum_vorlauf_min` (Standard 60 min, Trägheit der Räume) vor
+  `raum_ab_uhr` (Standard 10 Uhr) erreicht ist – frühestens um `raum_morgen_ab` (Standard 4 Uhr). Je Intervall
+  +0,5 K bis zum Sollwert `raum_ziel`, aber nicht, solange die Räume schon deutlich wärmer werden (mindestens
+  `raum_aufheiz_trend_k`, Standard 0,3 K je Intervall). Die Rampe endet beim Ziel-Sollwert, weil die Räume
   hinterherhinken; ein Weiterdrehen würde überschwingen. Danach (oder sobald die Räume das Ziel erreichen) → Phase 3.
 - **Phase 3 – Regelung tagsüber:** unter `raum_ziel` − `raum_abstand` +0,5 K (nicht, wenn die Räume schon wärmer
   werden), über `raum_ziel` + `raum_abstand` −0,5 K (nicht, wenn sie schon kühler werden). Über der Heizgrenze

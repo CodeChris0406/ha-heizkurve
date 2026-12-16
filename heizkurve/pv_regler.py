@@ -74,10 +74,27 @@ class PVRegler:
     def _lokal(self, jetzt):
         return jetzt.tz_convert(self.cfg["homeassistant"]["zeitzone"])
 
-    def _nacht(self, jetzt):
+    def _rampe_start(self, raum_t):
+        """Startwert und Startzeit (Stunde) der Morgenrampe: Sie beginnt bei der aktuellen Raumtemperatur
+        (auf 0,5 K abgerundet, nicht unter raum_absenk) und so früh, dass der Ziel-Sollwert raum_ab_uhr
+        abzüglich raum_vorlauf_min (Trägheit der Räume) erreicht ist – frühestens um raum_morgen_ab."""
+        o = self.o
+        absenk, ziel = float(o.get("raum_absenk", 19.0)), float(o.get("raum_ziel", 21.0))
+        start = absenk if pd.isna(raum_t) else max(absenk, math.floor(raum_t / self.RAUM_SCHRITT) * self.RAUM_SCHRITT)
+        start = min(start, ziel)
+        schritte = math.ceil((ziel - start) / self.RAUM_SCHRITT - 1e-9)
+        minuten = schritte * float(o.get("raum_intervall_min", 45)) + float(o.get("raum_vorlauf_min", 60))
+        ab = float(o.get("raum_ab_uhr", 10)) - minuten / 60
+        return start, max(ab, float(o.get("raum_morgen_ab", 4)))
+
+    def _nacht(self, jetzt, raum_t=math.nan):
         lokal = self._lokal(jetzt)
         h = lokal.hour + lokal.minute / 60
-        return h >= float(self.o.get("raum_nacht_ab", 20)) or h < float(self.o.get("raum_morgen_ab", 7))
+        if h >= float(self.o.get("raum_nacht_ab", 20)):
+            return True
+        if self.raum_phase in ("aufheizen", "tag"):  # Morgenrampe läuft schon
+            return False
+        return h < self._rampe_start(raum_t)[1]
 
     # ---- Home Assistant
     def _wert(self, spec):
@@ -224,7 +241,7 @@ class PVRegler:
         intervall = float(o.get("raum_intervall_min", 45))
 
         # Phase 1: Absenkung – fester Wert, keine Nachregelung
-        if self._nacht(jetzt):
+        if self._nacht(jetzt, raum_t):
             self.raum_phase = "nacht"
             if self.raum_soll is None or abs(self.raum_soll - float(o.get("raum_absenk", 19.0))) >= 0.05:
                 return self._raum_setzen(float(o.get("raum_absenk", 19.0)), jetzt, "Nachtabsenkung", werte)
@@ -234,7 +251,13 @@ class PVRegler:
             self.raum_phase = "tag"
             return self._raum_setzen(ziel, jetzt, "Regler gestartet", werte)
         if self.raum_phase in (None, "nacht"):
-            self.raum_phase, self.raum_eval = "aufheizen", None  # Phase 2 beginnt, erster Schritt sofort
+            # Phase 2 beginnt bei der aktuellen Raumtemperatur – eine Absenkung unter das, was die Räume
+            # tatsächlich haben, würde die Rampe nur verlängern.
+            self.raum_phase, self.raum_eval = "aufheizen", None
+            start = self._rampe_start(raum_t)[0]
+            if start > self.raum_soll + 0.05:
+                self.raum_eval = jetzt
+                return self._raum_setzen(start, jetzt, f"Aufheizen ab Raumtemperatur Ø {raum_t:.1f} °C", werte)
         if pd.isna(raum_t):
             return False
         if self.raum_eval is not None and self._seit(self.raum_eval, jetzt) < intervall:
