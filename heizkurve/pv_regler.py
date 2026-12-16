@@ -78,17 +78,21 @@ class PVRegler:
         return jetzt.tz_convert(self.cfg["homeassistant"]["zeitzone"])
 
     def _rampe_start(self, raum_t):
-        """Startwert und Startzeit (Stunde) des Aufheizens: Der Sollwert springt auf raum_ziel, und zwar so früh,
-        dass die Räume bei raum_aufheiz_k_h (K je Stunde) um raum_ab_uhr das Ziel erreichen – plus
-        raum_vorlauf_min Puffer, frühestens um raum_morgen_ab. Reicht das Tempo nicht, hebt die Aufheizphase
-        weiter an."""
+        """Startwert und Startzeit (Stunde) des sanften Aufheizens: Start bei der aktuellen Raumtemperatur
+        (auf 0,5 K abgerundet, nicht unter raum_nacht_ziel), dann +0,5 K je Intervall. Gestartet wird so früh,
+        dass die Rampe den Ziel-Sollwert erreicht und die Räume bei ihrem (gelernten) Aufheiztempo um
+        raum_ab_uhr am Ziel sind – plus raum_vorlauf_min Puffer, frühestens um raum_morgen_ab."""
         o = self.o
         ziel = float(o.get("raum_ziel", 21.0))
+        start = self._nacht_ziel() if pd.isna(raum_t) else max(
+            self._nacht_ziel(), math.floor(raum_t / self.RAUM_SCHRITT) * self.RAUM_SCHRITT)
+        start = min(start, ziel)
         luecke = 2.0 if pd.isna(raum_t) else max(ziel - raum_t, 0.0)
         rate = self.aufheiz_rate or float(o.get("raum_aufheiz_k_h", 0.4))
-        stunden = luecke / max(rate, 0.05) + float(o.get("raum_vorlauf_min", 30)) / 60
+        rampe_h = math.ceil((ziel - start) / self.RAUM_SCHRITT - 1e-9) * float(o.get("raum_intervall_min", 45)) / 60
+        stunden = max(rampe_h, luecke / max(rate, 0.05)) + float(o.get("raum_vorlauf_min", 30)) / 60
         ab = float(o.get("raum_ab_uhr", 10)) - stunden
-        return ziel, max(ab, float(o.get("raum_morgen_ab", 4)))
+        return start, max(ab, float(o.get("raum_morgen_ab", 4)))
 
     def _aufheiz_lernen(self, jetzt, raum_t):
         """Tatsächliches Aufheiztempo merken (gleitend), damit der Start morgen besser passt."""
@@ -305,9 +309,10 @@ class PVRegler:
         grenze = float(self.cfg["anlage"].get("heizgrenze", 15.0))
         warm = not pd.isna(aussen) and aussen >= grenze  # außerhalb der Heizsaison nicht anheben
 
-        # Phase 2: Aufheizen auf das Ziel bis raum_ab_uhr. Angehoben wird, solange die Räume langsamer steigen,
-        # als es bis zur Zielzeit nötig ist – notfalls über den Ziel-Sollwert hinaus (höchstens um
-        # raum_max_anhebung). Kurz vor dem Ziel geht der Sollwert zurück auf raum_ziel (gegen Überschwingen).
+        # Phase 2: sanftes Aufheizen in 0,5-K-Schritten je Intervall. Angehoben wird, solange die Räume langsamer
+        # steigen, als es bis raum_ab_uhr nötig ist (und unterhalb des Ziel-Sollwerts nicht schon um
+        # raum_aufheiz_trend_k) – notfalls über den Ziel-Sollwert hinaus (höchstens um raum_max_anhebung).
+        # Kurz vor dem Ziel geht der Sollwert zurück auf raum_ziel (gegen Überschwingen).
         if self.raum_phase == "aufheizen":
             if raum_t >= ziel - 0.2:
                 self.raum_phase, self.raum_eval = "tag", jetzt
