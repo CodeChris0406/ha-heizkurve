@@ -48,7 +48,7 @@ Steuert den Komfort-Sollwert der Wärmepumpe über den Tag. **Voraussetzung: Das
 steht durchgehend auf „Heizen“** – Absenkung und Aufheizen übernimmt der Regler.
 
 - Messwert: Mittel aller Räume aus `raeume` außer denen mit `fuehrend: false`.
-- Feste Wartezeit nach jeder Sollwertänderung: `raum_intervall_min` (Standard 45 min); Schrittweite 0,5 K.
+- Feste Wartezeit nach jeder Sollwertänderung: `raum_intervall_min` (Standard 60 min); Schrittweite 0,5 K.
 - **Trend:** Vergleich der Raumtemperatur mit dem Wert von vor einem Intervall.
 - **Phase 1 – Nacht** (ab `raum_nacht_ab`, Standard 20 Uhr): Die Räume dürfen auf `raum_nacht_ziel` (Standard
   19 °C) fallen. Der Sollwert geht dafür zuerst auf `raum_min`; nähern sich die Räume fallend dem Nachtziel

@@ -89,7 +89,7 @@ class PVRegler:
         start = min(start, ziel)
         luecke = 2.0 if pd.isna(raum_t) else max(ziel - raum_t, 0.0)
         rate = self.aufheiz_rate or float(o.get("raum_aufheiz_k_h", 0.4))
-        rampe_h = math.ceil((ziel - start) / self.RAUM_SCHRITT - 1e-9) * float(o.get("raum_intervall_min", 45)) / 60
+        rampe_h = math.ceil((ziel - start) / self.RAUM_SCHRITT - 1e-9) * float(o.get("raum_intervall_min", 60)) / 60
         stunden = max(rampe_h, luecke / max(rate, 0.05)) + float(o.get("raum_vorlauf_min", 30)) / 60
         ab = float(o.get("raum_ab_uhr", 10)) - stunden
         return start, max(ab, float(o.get("raum_morgen_ab", 4)))
@@ -263,7 +263,7 @@ class PVRegler:
             return False
         ziel = float(o.get("raum_ziel", 21.0))
         band = float(o.get("raum_abstand", 0.3))
-        intervall = float(o.get("raum_intervall_min", 45))
+        intervall = float(o.get("raum_intervall_min", 60))
 
         # Phase 1: Nacht – die Räume dürfen auf raum_nacht_ziel fallen. Zum Start geht der Sollwert auf raum_min,
         # damit sie wirklich abkühlen; nähern sie sich dem Nachtziel, wird er wieder angehoben (abfangen).
@@ -272,8 +272,8 @@ class PVRegler:
             if self.raum_phase != "nacht" or self.raum_soll is None:
                 self.raum_phase, self.raum_eval = "nacht", jetzt
                 return self._raum_setzen(self._grenzen()[0], jetzt, f"Nacht: Räume dürfen auf {nziel:g} °C fallen", werte)
-            if pd.isna(raum_t) or self._seit(self.raum_eval, jetzt) < intervall:
-                return False
+            if pd.isna(raum_t) or pd.isna(self.trend) or self._seit(self.raum_eval, jetzt) < intervall:
+                return False  # ohne Trend (z. B. kurz nach einem Neustart) keine Änderung
             self.raum_eval = jetzt
             steigt = not pd.isna(self.trend) and self.trend > self.TREND_MIN
             faellt = not pd.isna(self.trend) and self.trend < -self.TREND_MIN
@@ -300,8 +300,8 @@ class PVRegler:
             if start > self.raum_soll + 0.05:
                 self.raum_eval = jetzt
                 return self._raum_setzen(start, jetzt, f"Aufheizen ab Raumtemperatur Ø {raum_t:.1f} °C", werte)
-        if pd.isna(raum_t):
-            return False
+        if pd.isna(raum_t) or pd.isna(self.trend):
+            return False  # ohne Trend (z. B. kurz nach einem Neustart) keine Änderung
         if self.raum_eval is not None and self._seit(self.raum_eval, jetzt) < intervall:
             return False
         steigt = not pd.isna(self.trend) and self.trend > self.TREND_MIN
@@ -393,7 +393,7 @@ class PVRegler:
                     if not pd.isna(akku):
                         entladung = max(-akku if o.get("pv_akku_laden_positiv", True) else akku, 0.0)
         raum_t = self._raum_temp() if self._raum_an() else math.nan
-        self.trend = self._trend(jetzt, raum_t, float(o.get("raum_intervall_min", 45)))
+        self.trend = self._trend(jetzt, raum_t, float(o.get("raum_intervall_min", 60)))
         rund = lambda v, n=0: None if pd.isna(v) else round(v, n)
         werte = {"ueberschuss_w": rund(ueberschuss), "akku_soc": rund(soc), "netz_w": rund(netz),
                  "akku_entladung_w": rund(entladung), "raum_temp": rund(raum_t, 2)}
