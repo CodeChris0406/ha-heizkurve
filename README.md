@@ -50,18 +50,21 @@ steht durchgehend auf „Heizen“** – Absenkung und Aufheizen übernimmt der 
 - Messwert: Mittel aller Räume aus `raeume` außer denen mit `fuehrend: false`.
 - Feste Wartezeit nach jeder Sollwertänderung: `raum_intervall_min` (Standard 45 min); Schrittweite 0,5 K.
 - **Trend:** Vergleich der Raumtemperatur mit dem Wert von vor einem Intervall.
-- **Phase 1 – Absenkung** (ab `raum_nacht_ab`, Standard 20 Uhr): Sollwert `raum_absenk` (Standard 19 °C),
-  keine Nachregelung.
-- **Phase 2 – sanftes Aufheizen:** beginnt bei der aktuellen Raumtemperatur (auf 0,5 K abgerundet, nicht unter
-  `raum_absenk`) und so früh, dass der Ziel-Sollwert `raum_vorlauf_min` (Standard 60 min, Trägheit der Räume) vor
-  `raum_ab_uhr` (Standard 10 Uhr) erreicht ist – frühestens um `raum_morgen_ab` (Standard 4 Uhr). Je Intervall
-  +0,5 K bis zum Sollwert `raum_ziel`, aber nicht, solange die Räume schon deutlich wärmer werden (mindestens
-  `raum_aufheiz_trend_k`, Standard 0,3 K je Intervall). Die Rampe endet beim Ziel-Sollwert, weil die Räume
-  hinterherhinken; ein Weiterdrehen würde überschwingen. Danach (oder sobald die Räume das Ziel erreichen) → Phase 3.
+- **Phase 1 – Nacht** (ab `raum_nacht_ab`, Standard 20 Uhr): Die Räume dürfen auf `raum_nacht_ziel` (Standard
+  19 °C) fallen. Der Sollwert geht dafür zuerst auf `raum_min`; nähern sich die Räume fallend dem Nachtziel
+  (bis `raum_nacht_ziel` + `raum_abstand`), wird er in 0,5-K-Schritten angehoben, damit sie nicht darunter fallen.
+  Darunter wird angehoben, fallen sie nicht (über Nachtziel + 2 × Abstand), wird abgesenkt.
+- **Phase 2 – Aufheizen:** Der Sollwert springt auf `raum_ziel`, und zwar so früh, dass die Räume um `raum_ab_uhr`
+  (Standard 10 Uhr) das Ziel erreichen: Startzeit = Lücke zum Ziel ÷ Aufheiztempo + `raum_vorlauf_min` (Standard
+  30 min), frühestens `raum_morgen_ab` (Standard 4 Uhr). Das Aufheiztempo lernt der Regler jeden Morgen selbst
+  (Attribut `aufheiz_k_h`; Startwert `raum_aufheiz_k_h`, 0,4 K/h). Steigen die Räume je Intervall langsamer, als es
+  bis zur Zielzeit nötig ist, hebt er weiter in 0,5-K-Schritten an – höchstens `raum_max_anhebung` (Standard 2 K)
+  über das Ziel. Bei Ziel − 0,2 K geht der Sollwert zurück auf `raum_ziel` → Phase 3.
 - **Phase 3 – Regelung tagsüber:** unter `raum_ziel` − `raum_abstand` +0,5 K (nicht, wenn die Räume schon wärmer
   werden), über `raum_ziel` + `raum_abstand` −0,5 K (nicht, wenn sie schon kühler werden). Über der Heizgrenze
   wird nicht angehoben.
-- Harte Grenzen für den Sollwert: `raum_min` … `raum_max` (Standard 18–24 °C).
+- Harte Grenzen für den Sollwert: `raum_min` … `raum_max` (Standard 18–24 °C; 18 °C ist das Minimum des
+  Bosch-Komfort-Sollwerts).
 - Der PV-Teil hebt zusätzlich an (Sollwert = Raum-Sollwert + PV-Stufe). Gleicher Pause-Schalter (`pv_schalter`) und
   Status-Sensor (`sensor.heizkurve_pv_anhebung`, Attribute `raum_soll`, `raum_phase`, `raum_trend_k`).
 - Steht der Sollwert tagsüber im Schnitt 2 h/Tag oder mehr über (unter) dem Ziel, empfiehlt die Auswertung,

@@ -247,7 +247,7 @@ def main():
               f"(nächste Stufe ab {o['pv_schritt_w']} W Überschuss, eine Stufe zurück bei Netzbezug > {o['pv_bezug_w']} W)")
     if o.get("raum_steuerung"):
         print(f"Raum-Regelung aktiv (WP-Zeitprogramm muss durchgehend auf Heizen stehen): "
-              f"ab {o.get('raum_nacht_ab', 20)} Uhr {o.get('raum_absenk', 19):g} °C, Ziel um {o.get('raum_ab_uhr', 10)} Uhr, "
+              f"ab {o.get('raum_nacht_ab', 20)} Uhr Räume {o.get('raum_nacht_ziel', 19):g} °C, Ziel um {o.get('raum_ab_uhr', 10)} Uhr, "
               f"danach Aufheizen in 0,5-K-Schritten je {o.get('raum_intervall_min', 45)} min bis "
               f"{o.get('raum_ziel', 21):g} °C, tagsüber ±0,5 K bei Abweichung > {o.get('raum_abstand', 0.3):g} K; "
               f"Grenzen {o.get('raum_min', 18):g}–{o.get('raum_max', 24):g} °C")
