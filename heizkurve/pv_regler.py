@@ -78,17 +78,15 @@ class PVRegler:
         return jetzt.tz_convert(self.cfg["homeassistant"]["zeitzone"])
 
     def _rampe_start(self, raum_t):
-        """Startwert und Startzeit (Stunde) des sanften Aufheizens: Start bei der aktuellen Raumtemperatur
-        (auf 0,5 K abgerundet, nicht unter raum_nacht_ziel), dann +0,5 K je Intervall. Gestartet wird so früh,
-        dass die Rampe den Ziel-Sollwert erreicht und die Räume bei ihrem (gelernten) Aufheiztempo um
-        raum_ab_uhr am Ziel sind – plus raum_vorlauf_min Puffer, frühestens um raum_morgen_ab."""
+        """Startwert und Startzeit (Stunde) des sanften Aufheizens: Der Sollwert steigt immer nur um 0,5 K je
+        Intervall, ausgehend vom aktuellen Sollwert – nie ein größerer Sprung (ein Sprung wie 18 → 20 °C treibt den
+        Verdichter auf ~75 % und erzeugt morgens eine Leistungsspitze). Gestartet wird so früh, dass die Rampe den
+        Ziel-Sollwert erreicht und die Räume bei ihrem (gelernten) Aufheiztempo um raum_ab_uhr am Ziel sind – plus
+        raum_vorlauf_min Puffer, frühestens um raum_morgen_ab."""
         o = self.o
         ziel = float(o.get("raum_ziel", 21.0))
-        # 1 K unter der (abgerundeten) Raumtemperatur beginnen: dort bewirkt der Sollwert kaum etwas, und jeder
-        # weitere Schritt ist nur 0,5 K – ein großer Sprung (z. B. 18 → 20 °C) treibt den Verdichter auf ~75 %.
-        start = float(o.get("raum_min", 18.0)) if pd.isna(raum_t) else max(
-            float(o.get("raum_min", 18.0)),
-            math.floor(raum_t / self.RAUM_SCHRITT) * self.RAUM_SCHRITT - float(o.get("raum_aufheiz_vorlauf_k", 1.0)))
+        basis = float(o.get("raum_min", 18.0)) if self.raum_soll is None else float(self.raum_soll)
+        start = basis + self.RAUM_SCHRITT
         start = min(start, ziel)
         luecke = 2.0 if pd.isna(raum_t) else max(ziel - raum_t, 0.0)
         rate = self.aufheiz_rate or float(o.get("raum_aufheiz_k_h", 0.4))
@@ -295,14 +293,13 @@ class PVRegler:
             self.raum_phase = "tag"
             return self._raum_setzen(ziel, jetzt, "Regler gestartet", werte)
         if self.raum_phase in (None, "nacht"):
-            # Phase 2 beginnt bei der aktuellen Raumtemperatur – eine Absenkung unter das, was die Räume
-            # tatsächlich haben, würde die Rampe nur verlängern.
+            # Phase 2 beginnt mit dem ersten 0,5-K-Schritt über dem aktuellen Sollwert.
             self.raum_phase, self.raum_eval = "aufheizen", None
             start = self._rampe_start(raum_t)[0]
             self.aufheiz_start = None if pd.isna(raum_t) else [jetzt.isoformat(), float(raum_t)]
             if start > self.raum_soll + 0.05:
                 self.raum_eval = jetzt
-                return self._raum_setzen(start, jetzt, f"Aufheizen ab Raumtemperatur Ø {raum_t:.1f} °C", werte)
+                return self._raum_setzen(start, jetzt, f"Aufheizen beginnt (+0,5 K), Räume Ø {raum_t:.1f} °C", werte)
         if pd.isna(raum_t) or pd.isna(self.trend):
             return False  # ohne Trend (z. B. kurz nach einem Neustart) keine Änderung
         if self.raum_eval is not None and self._seit(self.raum_eval, jetzt) < intervall:
