@@ -84,8 +84,11 @@ class PVRegler:
         raum_ab_uhr am Ziel sind – plus raum_vorlauf_min Puffer, frühestens um raum_morgen_ab."""
         o = self.o
         ziel = float(o.get("raum_ziel", 21.0))
-        start = self._nacht_ziel() if pd.isna(raum_t) else max(
-            self._nacht_ziel(), math.floor(raum_t / self.RAUM_SCHRITT) * self.RAUM_SCHRITT)
+        # 1 K unter der (abgerundeten) Raumtemperatur beginnen: dort bewirkt der Sollwert kaum etwas, und jeder
+        # weitere Schritt ist nur 0,5 K – ein großer Sprung (z. B. 18 → 20 °C) treibt den Verdichter auf ~75 %.
+        start = float(o.get("raum_min", 18.0)) if pd.isna(raum_t) else max(
+            float(o.get("raum_min", 18.0)),
+            math.floor(raum_t / self.RAUM_SCHRITT) * self.RAUM_SCHRITT - float(o.get("raum_aufheiz_vorlauf_k", 1.0)))
         start = min(start, ziel)
         luecke = 2.0 if pd.isna(raum_t) else max(ziel - raum_t, 0.0)
         rate = self.aufheiz_rate or float(o.get("raum_aufheiz_k_h", 0.4))

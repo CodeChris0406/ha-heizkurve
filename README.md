@@ -54,8 +54,9 @@ steht durchgehend auf „Heizen“** – Absenkung und Aufheizen übernimmt der 
   19 °C) fallen. Der Sollwert geht dafür zuerst auf `raum_min`; nähern sich die Räume fallend dem Nachtziel
   (bis `raum_nacht_ziel` + `raum_abstand`), wird er in 0,5-K-Schritten angehoben, damit sie nicht darunter fallen.
   Darunter wird angehoben, fallen sie nicht (über Nachtziel + 2 × Abstand), wird abgesenkt.
-- **Phase 2 – sanftes Aufheizen:** Start bei der aktuellen Raumtemperatur (auf 0,5 K abgerundet, nicht unter
-  `raum_nacht_ziel`), danach +0,5 K je Intervall. Gestartet wird so früh, dass die Rampe den Ziel-Sollwert erreicht
+- **Phase 2 – sanftes Aufheizen:** Start 1 K unter der aktuellen Raumtemperatur (auf 0,5 K abgerundet, nicht unter
+  `raum_min`; einstellbar mit `raum_aufheiz_vorlauf_k`), damit es morgens keinen großen Sollwertsprung und
+  keine Leistungsspitze gibt, danach +0,5 K je Intervall. Gestartet wird so früh, dass die Rampe den Ziel-Sollwert erreicht
   und die Räume bei ihrem Aufheiztempo um `raum_ab_uhr` (Standard 10 Uhr) am Ziel sind, plus `raum_vorlauf_min`
   (Standard 30 min) – frühestens `raum_morgen_ab` (Standard 4 Uhr). Das Aufheiztempo lernt der Regler jeden Morgen
   selbst (Attribut `aufheiz_k_h`; Startwert `raum_aufheiz_k_h`, 0,4 K/h). Gewartet wird, wenn die Räume schon
