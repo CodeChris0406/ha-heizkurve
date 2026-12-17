@@ -309,9 +309,9 @@ class PVRegler:
         grenze = float(self.cfg["anlage"].get("heizgrenze", 15.0))
         warm = not pd.isna(aussen) and aussen >= grenze  # außerhalb der Heizsaison nicht anheben
 
-        # Phase 2: sanftes Aufheizen in 0,5-K-Schritten je Intervall. Angehoben wird, solange die Räume langsamer
-        # steigen, als es bis raum_ab_uhr nötig ist (und unterhalb des Ziel-Sollwerts nicht schon um
-        # raum_aufheiz_trend_k) – notfalls über den Ziel-Sollwert hinaus (höchstens um raum_max_anhebung).
+        # Phase 2: sanftes Aufheizen in 0,5-K-Schritten je Intervall. Angehoben wird nur, wenn die Räume im
+        # letzten Intervall nicht gestiegen sind; steigen sie, bleibt der Sollwert. Notfalls über den
+        # Ziel-Sollwert hinaus (höchstens um raum_max_anhebung).
         # Kurz vor dem Ziel geht der Sollwert zurück auf raum_ziel (gegen Überschwingen).
         if self.raum_phase == "aufheizen":
             if raum_t >= ziel - 0.2:
@@ -322,19 +322,14 @@ class PVRegler:
                 self._melden(f"Aufheizen fertig: Sollwert {self.raum_soll:g} °C, Räume Ø {raum_t:.1f} °C", werte)
                 return False
             self.raum_eval = jetzt
-            lokal = self._lokal(jetzt)
-            rest_h = max(float(o.get("raum_ab_uhr", 10)) - (lokal.hour + lokal.minute / 60), 0.5)
-            bedarf = (ziel - raum_t) / rest_h * intervall / 60  # nötiger Anstieg je Intervall
-            mindest = float(o.get("raum_aufheiz_trend_k", 0.3)) if self.raum_soll < ziel - 0.05 else 0.0
-            genug = not pd.isna(self.trend) and self.trend >= max(bedarf, mindest, self.TREND_MIN)
             deckel = ziel + float(o.get("raum_max_anhebung", 2))
-            if genug or warm or self.raum_soll >= deckel - 0.05:
-                if genug:
-                    self.grund = (f"Aufheizen: Räume Ø {raum_t:.1f} °C steigen {self.trend:+.1f} K "
-                                  f"(nötig {bedarf:.1f}) – Sollwert bleibt")
+            if steigt:
+                self.grund = f"Aufheizen: Räume Ø {raum_t:.1f} °C steigen {self.trend:+.1f} K – Sollwert bleibt"
+                return False
+            if warm or self.raum_soll >= deckel - 0.05:
                 return False
             return self._raum_setzen(self.raum_soll + self.RAUM_SCHRITT, jetzt,
-                                     f"Aufheizen: Räume Ø {raum_t:.1f} °C, nötig {bedarf:+.1f} K je Intervall", werte)
+                                     f"Aufheizen: Räume Ø {raum_t:.1f} °C steigen nicht – +0,5 K", werte)
 
         # Phase 3: Regelung tagsüber
         self.raum_eval = jetzt

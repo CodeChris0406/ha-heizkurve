@@ -58,8 +58,8 @@ steht durchgehend auf „Heizen“** – Absenkung und Aufheizen übernimmt der 
   größerer Sprung (vermeidet morgens die Leistungsspitze). Gestartet wird so früh, dass die Rampe den Ziel-Sollwert erreicht
   und die Räume bei ihrem Aufheiztempo um `raum_ab_uhr` (Standard 10 Uhr) am Ziel sind, plus `raum_vorlauf_min`
   (Standard 30 min) – frühestens `raum_morgen_ab` (Standard 4 Uhr). Das Aufheiztempo lernt der Regler jeden Morgen
-  selbst (Attribut `aufheiz_k_h`; Startwert `raum_aufheiz_k_h`, 0,4 K/h). Gewartet wird, wenn die Räume schon
-  schnell genug steigen; reicht das Tempo nicht, geht die Rampe über den Ziel-Sollwert hinaus – höchstens
+  selbst (Attribut `aufheiz_k_h`; Startwert `raum_aufheiz_k_h`, 0,4 K/h). Angehoben wird nur, wenn die Räume im
+  letzten Intervall nicht gestiegen sind; steigen sie, bleibt der Sollwert. Notfalls über den Ziel-Sollwert hinaus – höchstens
   `raum_max_anhebung` (Standard 2 K). Bei Ziel − 0,2 K zurück auf `raum_ziel` → Phase 3.
 - **Phase 3 – Regelung tagsüber:** unter `raum_ziel` − `raum_abstand` +0,5 K (nicht, wenn die Räume schon wärmer
   werden), über `raum_ziel` + `raum_abstand` −0,5 K (nicht, wenn sie schon kühler werden). Über der Heizgrenze
