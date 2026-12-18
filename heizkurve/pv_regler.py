@@ -3,7 +3,10 @@
 - Raum-Regelung (optional, `raum_steuerung`): regelt den Sollwert dynamisch auf Raumtemperatur-Ziele –
   nachts auf `raum_nacht_ziel`, morgens sanftes Aufheizen in 0,5-K-Schritten, sodass `raum_ziel` um
   `raum_ab_uhr` erreicht ist, tagsüber Nachregeln auf `raum_ziel`. Immer mit Trendprüfung.
-  Voraussetzung: Das Zeitprogramm der Wärmepumpe steht durchgehend auf „Heizen“.
+  Voraussetzung: Das Zeitprogramm der Wärmepumpe steht durchgehend auf „Heizen“ – oder, mit
+  `raum_eco_sollwert`, nachts auf „Absenken“ (Eco) von `raum_nacht_ab` bis `raum_eco_bis`: Dann regelt der
+  Regler nachts den Eco-Sollwert (ab `raum_eco_min`, z. B. 16 °C) und hebt ihn bis zur Umschaltung so in
+  0,5-K-Schritten an, dass der Wechsel auf den Komfort-Sollwert nur ein 0,5-K-Schritt ist.
 - PV-Teil (optional, `pv_steuerung`): hebt bei Überschuss zusätzlich in 1-K-Stufen an.
 
 Sollwert = Raum-Sollwert (bzw. pv_basis ohne Raum-Regelung) + PV-Stufe, begrenzt auf raum_min…raum_max.
@@ -51,6 +54,7 @@ class PVRegler:
         self.raum_log_runter = z.get("raum_log_runter", {})  # Datum → Minuten unter dem Ziel (Kurve zu hoch?)
         self.aufheiz_rate = z.get("aufheiz_rate")      # gelerntes Aufheiztempo der Räume in K/h
         self.aufheiz_start = z.get("aufheiz_start")    # [Zeit, Raumtemperatur] beim Start des Aufheizens
+        self.eco_soll = z.get("eco_soll")              # Eco-Sollwert (nur mit raum_eco_sollwert)
         self.verlauf = []                              # (Zeit, Raumtemperatur) für die Trendprüfung
         self.ein_seit = self.hoch_seit = self.runter_seit = None
         self.gesendet = self.status_zeit = self.letzter_schritt = None
@@ -111,11 +115,68 @@ class PVRegler:
         """Raumtemperatur-Ziel nachts (älterer Name: raum_absenk)."""
         return float(self.o.get("raum_nacht_ziel", self.o.get("raum_absenk", 19.0)))
 
+    # ---- Eco (Absenkbetrieb der WP nachts)
+    ECO_MIN, ECO_MAX = 5.0, 20.5  # Grenzen des Eco-Sollwerts der Bosch
+
+    def _eco_an(self):
+        return bool(self.o.get("raum_eco_sollwert"))
+
+    def _eco_grenzen(self):
+        return max(float(self.o.get("raum_eco_min", 16.0)), self.ECO_MIN), self.ECO_MAX
+
+    def _eco_uebergabe(self):
+        """Komfort-Sollwert beim Wechsel Eco → Komfort (raum_eco_bis); der Eco-Sollwert liegt dann 0,5 K darunter."""
+        return max(float(self.o.get("raum_eco_uebergabe", self._grenzen()[0])), self._grenzen()[0])
+
+    def _eco_pflicht(self, jetzt):
+        """Mindest-Eco-Sollwert jetzt, damit er bei 0,5 K je Intervall bis raum_eco_bis die Übergabe − 0,5 K erreicht."""
+        lokal = self._lokal(jetzt)
+        h = lokal.hour + lokal.minute / 60
+        bis = float(self.o.get("raum_eco_bis", 7))
+        rest_h = (bis - h) % 24
+        schritte = math.floor(rest_h * 60 / float(self.o.get("raum_intervall_min", 60)) + 1e-9)
+        return self._eco_uebergabe() - self.RAUM_SCHRITT * (1 + schritte)
+
+    def _eco_rampe(self, jetzt, raum_t):
+        """Muss die Morgenrampe schon laufen? Rechnet rückwärts von raum_ab_uhr: so viele 0,5-K-Schritte
+        (je ein Intervall), wie vom aktuellen Eco-Sollwert bis raum_ziel fehlen, mindestens aber so lange, wie die
+        Räume beim (gelernten) Aufheiztempo brauchen – plus raum_vorlauf_min Puffer.
+        Gibt (läuft, Stunden bis raum_ab_uhr, benötigte Stunden) zurück."""
+        o = self.o
+        lokal = self._lokal(jetzt)
+        h = lokal.hour + lokal.minute / 60
+        rest_h = (float(o.get("raum_ab_uhr", 10)) - h) % 24
+        ziel = float(o.get("raum_ziel", 21.0))
+        schritte = max(math.ceil((ziel - self.eco_soll) / self.RAUM_SCHRITT - 1e-9), 0)
+        rampe_h = schritte * float(o.get("raum_intervall_min", 60)) / 60
+        rate = self.aufheiz_rate or float(o.get("raum_aufheiz_k_h", 0.4))
+        luecke = 2.0 if pd.isna(raum_t) else max(ziel - raum_t, 0.0)
+        noetig_h = max(rampe_h, luecke / max(rate, 0.05)) + float(o.get("raum_vorlauf_min", 30)) / 60
+        return rest_h <= noetig_h, rest_h, noetig_h
+
+    def _eco_setzen(self, wert, jetzt, grund, werte):
+        """Eco-Sollwert ändern; den Komfort-Sollwert 0,5 K darüber mitführen (für die Umschaltung)."""
+        lo, hi = self._eco_grenzen()
+        neu = min(max(round(wert * 2) / 2, lo), hi)
+        alt = self.eco_soll
+        self.eco_soll = neu
+        if alt is None or abs(neu - alt) >= 0.05:
+            self.sess.post(f"{self.base}/api/services/number/set_value", timeout=30,
+                           json={"entity_id": self.o["raum_eco_sollwert"], "value": neu}).raise_for_status()
+        self.raum_eval = jetzt
+        komfort = max(neu + self.RAUM_SCHRITT, self._eco_uebergabe())
+        if self.raum_soll is None or abs(komfort - self.raum_soll) >= 0.05:
+            return self._raum_setzen(komfort, jetzt, f"Eco {neu:g} °C: {grund}", werte) or alt != neu
+        self._melden(f"Eco {neu:g} °C (Komfort {self.raum_soll:g} °C): {grund}", werte)
+        return alt != neu
+
     def _nacht(self, jetzt, raum_t=math.nan):
         lokal = self._lokal(jetzt)
         h = lokal.hour + lokal.minute / 60
         if h >= float(self.o.get("raum_nacht_ab", 20)):
             return True
+        if self._eco_an():  # Eco-Zeitfenster der WP: Nacht bis zur Umschaltung auf Komfort
+            return h < float(self.o.get("raum_eco_bis", 7))
         if self.raum_phase in ("aufheizen", "tag"):  # Morgenrampe läuft schon
             return False
         return h < self._rampe_start(raum_t)[1]
@@ -163,7 +224,7 @@ class PVRegler:
             "stufe": self.stufe, "geaendert": iso(self.geaendert), "aktiv_seit": iso(self.aktiv_seit),
             "raum_soll": self.raum_soll, "raum_phase": self.raum_phase, "raum_eval": iso(self.raum_eval),
             "raum_log": self.raum_log, "raum_log_runter": self.raum_log_runter, "grund": self.grund,
-            "aufheiz_rate": self.aufheiz_rate, "aufheiz_start": self.aufheiz_start}))
+            "aufheiz_rate": self.aufheiz_rate, "aufheiz_start": self.aufheiz_start, "eco_soll": self.eco_soll}))
 
     def _melden(self, grund, werte):
         print(f"Sollwert-Regler: {grund}")
@@ -196,6 +257,7 @@ class PVRegler:
                            "raum_hoch_h_tag_7d": self.raum_stunden(),
                            "raum_runter_h_tag_7d": self._stunden(self.raum_log_runter),
                            "aufheiz_k_h": None if self.aufheiz_rate is None else round(self.aufheiz_rate, 2),
+                           "eco_soll": self.eco_soll if self._eco_an() else None,
                            "grund": self.grund, "seit": iso(self.geaendert), **werte}})
 
     @staticmethod
@@ -250,6 +312,48 @@ class PVRegler:
         self.letzter_schritt = jetzt
 
     # ---- Regelung
+    def _eco_regeln(self, jetzt, raum_t, werte, band, intervall):
+        """Nacht mit Eco: Eco-Sollwert ab raum_eco_min; Räume auf raum_nacht_ziel halten (nur 0,5-K-Schritte),
+        und bis raum_eco_bis so anheben, dass die Umschaltung auf Komfort nur ein 0,5-K-Schritt ist."""
+        nziel = self._nacht_ziel()
+        if self.raum_phase != "nacht":  # Nacht beginnt: Eco ganz runter, die Räume dürfen abkühlen
+            self.raum_phase = "nacht"
+            return self._eco_setzen(self._eco_grenzen()[0], jetzt, f"Nacht: Räume dürfen auf {nziel:g} °C fallen", werte)
+        if self.eco_soll is None:  # Neustart mitten in der Nacht: aktuellen Eco-Wert der WP übernehmen
+            v = self._wert(self.o["raum_eco_sollwert"])
+            self.eco_soll = self._eco_grenzen()[0] if pd.isna(v) else float(v)
+        if pd.isna(raum_t) or pd.isna(self.trend):
+            return False  # ohne Trend (z. B. kurz nach einem Neustart) keine Änderung
+        if self.raum_eval is not None and self._seit(self.raum_eval, jetzt) < intervall:
+            return False
+        self.raum_eval = jetzt
+        steigt = self.trend > self.TREND_MIN
+        faellt = self.trend < -self.TREND_MIN
+        pflicht = self._eco_pflicht(jetzt)
+        rampe, rest_h, noetig_h = self._eco_rampe(jetzt, raum_t)
+        # Morgenrampe: startet so früh, wie die Schritte bis zum Ziel und das Aufheizen der Räume es verlangen.
+        # Angehoben wird nur, wenn die Räume nicht steigen.
+        if (rampe or self.eco_soll < pflicht - 0.05) and self.eco_soll < self.ECO_MAX - 0.05:
+            if steigt:
+                self.grund = (f"Morgenrampe: Räume Ø {raum_t:.1f} °C steigen {self.trend:+.1f} K – "
+                              f"Eco bleibt {self.eco_soll:g} °C")
+                return False
+            return self._eco_setzen(self.eco_soll + self.RAUM_SCHRITT, jetzt,
+                                    f"Morgenrampe: Räume Ø {raum_t:.1f} °C steigen nicht – +0,5 K "
+                                    f"(noch {rest_h:.1f} h bis {int(self.o.get('raum_ab_uhr', 10))} Uhr, "
+                                    f"nötig {noetig_h:.1f} h)", werte)
+        if raum_t < nziel - band and not steigt:
+            return self._eco_setzen(self.eco_soll + self.RAUM_SCHRITT, jetzt,
+                                    f"Räume Ø {raum_t:.1f} °C unter {nziel - band:g} °C", werte)
+        if raum_t <= nziel + band and faellt:
+            return self._eco_setzen(self.eco_soll + self.RAUM_SCHRITT, jetzt,
+                                    f"Räume Ø {raum_t:.1f} °C fallen aufs Nachtziel zu – abfangen", werte)
+        if raum_t > nziel + 2 * band and not faellt and self.eco_soll - self.RAUM_SCHRITT >= max(
+                pflicht, self._eco_grenzen()[0]) - 0.05:
+            return self._eco_setzen(self.eco_soll - self.RAUM_SCHRITT, jetzt,
+                                    f"Räume Ø {raum_t:.1f} °C fallen nicht", werte)
+        return False
+
     def _raum_regeln(self, jetzt, raum_t, werte, aussen=math.nan):
         """Raum-Regelung. Gibt True zurück, wenn sie den Sollwert der WP geändert hat."""
         o = self.o
@@ -268,6 +372,8 @@ class PVRegler:
 
         # Phase 1: Nacht – die Räume dürfen auf raum_nacht_ziel fallen. Zum Start geht der Sollwert auf raum_min,
         # damit sie wirklich abkühlen; nähern sie sich dem Nachtziel, wird er wieder angehoben (abfangen).
+        if self._nacht(jetzt, raum_t) and self._eco_an():
+            return self._eco_regeln(jetzt, raum_t, werte, band, intervall)
         if self._nacht(jetzt, raum_t):
             nziel = self._nacht_ziel()
             if self.raum_phase != "nacht" or self.raum_soll is None:
@@ -292,6 +398,12 @@ class PVRegler:
         if self.raum_soll is None:  # Start tagsüber ohne gespeicherten Zustand
             self.raum_phase = "tag"
             return self._raum_setzen(ziel, jetzt, "Regler gestartet", werte)
+        if self.raum_phase in (None, "nacht") and self._eco_an():
+            # Die WP schaltet selbst von Eco auf Komfort; der Komfort-Sollwert liegt schon 0,5 K über dem Eco-Wert.
+            self.raum_phase, self.raum_eval = "aufheizen", jetzt
+            self.aufheiz_start = None if pd.isna(raum_t) else [jetzt.isoformat(), float(raum_t)]
+            self._melden(f"Eco vorbei: Komfort {self.raum_soll:g} °C, Aufheizen in 0,5-K-Schritten", werte)
+            return False
         if self.raum_phase in (None, "nacht"):
             # Phase 2 beginnt mit dem ersten 0,5-K-Schritt über dem aktuellen Sollwert.
             self.raum_phase, self.raum_eval = "aufheizen", None

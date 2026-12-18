@@ -1,5 +1,5 @@
 name: Heizkurven-Analyse
-version: "0.13.5"
+version: "0.14.0"
 slug: heizkurve
 description: Wertet Wärmepumpe und Raumthermostate aus und schlägt Änderungen an der Heizkurve vor
 arch:
@@ -59,6 +59,9 @@ options:
   raum_aufheiz_trend_k: 0.3
   raum_min: 18.0
   raum_max: 24.0
+  raum_eco_sollwert: ""
+  raum_eco_bis: 7
+  raum_eco_min: 16.0
   sensoren:
     aussen: ""
     vorlauf: ""
@@ -122,6 +125,10 @@ schema:
   raum_aufheiz_trend_k: float?
   raum_min: float?
   raum_max: float?
+  raum_eco_sollwert: str?
+  raum_eco_bis: int(0,23)?
+  raum_eco_min: float?
+  raum_eco_uebergabe: float?
   sensoren:
     aussen: str
     vorlauf: str

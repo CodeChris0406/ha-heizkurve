@@ -61,6 +61,14 @@ steht durchgehend auf „Heizen“** – Absenkung und Aufheizen übernimmt der 
   selbst (Attribut `aufheiz_k_h`; Startwert `raum_aufheiz_k_h`, 0,4 K/h). Angehoben wird nur, wenn die Räume im
   letzten Intervall nicht gestiegen sind; steigen sie, bleibt der Sollwert. Notfalls über den Ziel-Sollwert hinaus – höchstens
   `raum_max_anhebung` (Standard 2 K). Bei Ziel − 0,2 K zurück auf `raum_ziel` → Phase 3.
+- **Mit Eco-Zeitprogramm (`raum_eco_sollwert`):** Steht die Wärmepumpe nachts von `raum_nacht_ab` bis
+  `raum_eco_bis` (Standard 7 Uhr) auf Absenken, regelt der Regler nachts den Eco-Sollwert statt des
+  Komfort-Sollwerts – der darf tiefer als die 18 °C des Komfort-Sollwerts (ab `raum_eco_min`, Standard 16 °C).
+  Fallen die Räume aufs Nachtziel zu, wird in 0,5-K-Schritten abgefangen. Die Morgenrampe startet, sobald
+  die nötigen 0,5-K-Schritte bis `raum_ziel` (je ein Intervall) bzw. das gelernte Aufheiztempo es bis
+  `raum_ab_uhr` verlangen – angehoben wird nur, wenn die Räume nicht steigen. Der Komfort-Sollwert läuft
+  0,5 K über dem Eco-Wert mit, sodass die Umschaltung um `raum_eco_bis` nur ein 0,5-K-Schritt ist.
+  Das Zeitprogramm selbst wird in der Bosch-App eingestellt.
 - **Phase 3 – Regelung tagsüber:** unter `raum_ziel` − `raum_abstand` +0,5 K (nicht, wenn die Räume schon wärmer
   werden), über `raum_ziel` + `raum_abstand` −0,5 K (nicht, wenn sie schon kühler werden). Über der Heizgrenze
   wird nicht angehoben.
